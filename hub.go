@@ -140,7 +140,7 @@ func (h *Hub) captureLoop(p *protoDef) {
 			continue
 		}
 		for _, s := range h.sites {
-			if !siteHas(s.endpoints(), p.Name) {
+			if !siteHas(s.activeEndpoints(), p.Name) {
 				continue
 			}
 			h.events.addThrottled("search:"+p.Name+":"+s.cfg.Name, time.Minute, s.cfg.Name, "Core searched for %s devices → sent to %s", protoLabel(p.Name), s.cfg.Name)
@@ -206,11 +206,25 @@ func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
 
 // pushConfig sends the site's current allow-list to its agent.
 func (h *Hub) pushConfig(s *siteState) {
-	cfg, _ := json.Marshal(map[string]any{"endpoints": s.endpoints()})
+	cfg, _ := json.Marshal(map[string]any{"endpoints": s.activeEndpoints()})
 	s.mu.Lock()
 	addr := s.addr
 	s.mu.Unlock()
 	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), addr)
+}
+
+// activeEndpoints is the allow-list the agent gets: paused devices are left out.
+func (s *siteState) activeEndpoints() []Endpoint {
+	var out []Endpoint
+	for _, e := range s.endpoints() {
+		if !e.Paused {
+			out = append(out, e)
+		}
+	}
+	if out == nil {
+		out = []Endpoint{}
+	}
+	return out
 }
 
 func (s *siteState) endpoints() []Endpoint {

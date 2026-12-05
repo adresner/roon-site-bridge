@@ -8,7 +8,7 @@
 </section>
 
 {{range .Sites}}{{$site := .Name}}
-<section class="card" data-live-id="site-{{.Name}}">
+<section class="card" id="site-{{.Name}}" data-live-id="site-{{.Name}}">
   <div class="card-head">
     <h2>{{.Name}}</h2>
     {{if .Online}}<span class="pill good">online</span>{{else}}<span class="pill bad">offline</span>{{end}}
@@ -20,15 +20,30 @@
   {{if .Shared}}
   <div class="table">
   <table>
-    <thead><tr><th>Device</th><th>Protocols</th><th>Address</th><th>Last heard</th><th></th></tr></thead>
+    <thead><tr><th>Device</th><th>Shared as <span class="muted">(click to switch)</span></th><th>Address</th><th>Last heard</th><th></th></tr></thead>
     <tbody>
-    {{range .Shared}}
-    <tr>
-      <td data-l="Device"><strong>{{.Name}}</strong><br><span class="mono muted">{{.MAC}}</span></td>
-      <td data-l="Protocols">{{range .Protocols}}<span class="tag {{.}}">{{proto .}}</span> {{end}}</td>
-      <td data-l="Address" class="mono">{{if .IPs}}{{join .IPs ", "}}{{else}}<span class="muted">not on network</span>{{end}}</td>
-      <td data-l="Last heard">{{if .Heard}}{{.LastHeard}}{{else}}<span class="muted">not yet</span>{{end}}</td>
-      <td class="right"><a class="btn" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;edit=1">Edit</a></td>
+    {{range .Shared}}{{$ep := .}}
+    <tr{{if .Paused}} class="paused"{{end}}>
+      <td data-l="Device"><strong>{{.Name}}</strong>{{if .Paused}} <span class="pill">paused</span>{{end}}<br><span class="mono muted">{{.MAC}}</span></td>
+      <td data-l="Protocols"><div class="chips">
+        {{range $.AllProtos}}{{$on := has $ep.Protocols .ID}}
+        <form method="post" action="/device/toggle" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="site" value="{{$site}}">
+          <input type="hidden" name="mac" value="{{$ep.MAC}}"><input type="hidden" name="proto" value="{{.ID}}">
+          <button class="chip {{.ID}}{{if $on}} on{{end}}" aria-pressed="{{if $on}}true{{else}}false{{end}}"
+            title="{{if $on}}Click to stop sharing {{$ep.Name}} as {{.Label}}{{else}}Click to share {{$ep.Name}} as {{.Label}}{{end}}">{{.Label}}</button>
+        </form>{{end}}
+      </div></td>
+      <td data-l="Address" class="mono">{{if .IPs}}{{join .IPs ", "}}{{else if .Paused}}<span class="muted">—</span>{{else}}<span class="muted">not on network</span>{{end}}</td>
+      <td data-l="Last heard">{{if .Paused}}<span class="muted">paused</span>{{else if .Heard}}{{.LastHeard}}{{else}}<span class="muted">not yet</span>{{end}}</td>
+      <td class="right actions">
+        <form method="post" action="/device/pause" class="inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="site" value="{{$site}}">
+          <input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="paused" value="{{if .Paused}}0{{else}}1{{end}}">
+          <button class="btn">{{if .Paused}}Resume{{else}}Pause{{end}}</button>
+        </form>
+        <a class="btn" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;edit=1">Edit</a>
+      </td>
     </tr>
     {{end}}
     </tbody>

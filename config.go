@@ -14,7 +14,8 @@ import (
 type Endpoint struct {
 	Name      string   `json:"name"`
 	MAC       string   `json:"mac"`
-	Protocols []string `json:"protocols"` // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
+	Protocols []string `json:"protocols"`        // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
+	Paused    bool     `json:"paused,omitempty"` // kept in the list but not shared (not sent to the agent)
 }
 
 func (e Endpoint) Has(proto string) bool {

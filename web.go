@@ -101,6 +101,8 @@ func (h *Hub) webServer() {
 	mux.HandleFunc("GET /device", w.auth(w.devicePage))
 	mux.HandleFunc("POST /device/save", w.auth(w.deviceSave))
 	mux.HandleFunc("POST /device/delete", w.auth(w.deviceDelete))
+	mux.HandleFunc("POST /device/toggle", w.auth(w.deviceToggle))
+	mux.HandleFunc("POST /device/pause", w.auth(w.devicePause))
 	mux.HandleFunc("GET /activity", w.auth(w.activity))
 	mux.HandleFunc("GET /settings", w.auth(w.settings))
 	mux.HandleFunc("POST /settings/password", w.auth(w.passwordPost))
@@ -251,7 +253,7 @@ type epView struct {
 	Name, MAC, LastHeard string
 	IPs                  []string
 	Protocols            []string
-	Heard                bool
+	Heard, Paused        bool
 }
 
 type siteView struct {
@@ -281,7 +283,7 @@ func (w *webUI) sites() []siteView {
 			for _, p := range e.Protocols {
 				shared[e.MAC+"/"+p] = true
 			}
-			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never"}
+			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never", Paused: e.Paused}
 			if r, ok := rep[e.MAC]; ok {
 				ev.IPs = r.IPs
 				if r.LastSeenSec >= 0 {
@@ -314,6 +316,7 @@ func (w *webUI) dashboard(rw http.ResponseWriter, r *http.Request, s *session) {
 		"Delivered": w.h.delivered.Load(),
 		"Events":    w.h.events.recent(8),
 		"Msg":       r.URL.Query().Get("msg"),
+		"AllProtos": allProtos(),
 	})
 }
 
@@ -402,12 +405,98 @@ func (w *webUI) devicePage(rw http.ResponseWriter, r *http.Request, s *session) 
 			}
 		}
 	}
+	data["AllProtocols"] = allProtos()
+	w.render(rw, "device", s, data)
+}
+
+func allProtos() []map[string]string {
 	var all []map[string]string
 	for _, p := range protocols {
 		all = append(all, map[string]string{"ID": p.Name, "Label": protoLabel(p.Name), "Help": protoHelp(p.Name)})
 	}
-	data["AllProtocols"] = all
-	w.render(rw, "device", s, data)
+	return all
+}
+
+// backToSite returns to the dashboard at that site's card, with a message.
+func backToSite(rw http.ResponseWriter, r *http.Request, site, msg string) {
+	http.Redirect(rw, r, "/?msg="+url.QueryEscape(msg)+"#site-"+url.PathEscape(site), http.StatusSeeOther)
+}
+
+// deviceToggle turns one protocol on or off for a shared device, from the dashboard.
+func (w *webUI) deviceToggle(rw http.ResponseWriter, r *http.Request, _ *session) {
+	st := w.site(r.FormValue("site"))
+	proto := r.FormValue("proto")
+	if st == nil || !validProto(proto) {
+		http.Error(rw, "bad request", http.StatusBadRequest)
+		return
+	}
+	mac := r.FormValue("mac")
+	var name string
+	on := false
+	err := w.h.editEndpoints(st, func(eps []Endpoint) ([]Endpoint, error) {
+		for i, e := range eps {
+			if e.MAC != mac {
+				continue
+			}
+			name = e.Name
+			var next []string
+			for _, p := range e.Protocols {
+				if p != proto {
+					next = append(next, p)
+				}
+			}
+			if len(next) == len(e.Protocols) {
+				next, on = append(next, proto), true
+			}
+			if len(next) == 0 {
+				return nil, fmt.Errorf("%s is %s's only protocol. Use Pause or Stop sharing instead", protoLabel(proto), e.Name)
+			}
+			eps[i].Protocols = next
+			return eps, nil
+		}
+		return nil, fmt.Errorf("device not found")
+	})
+	if err != nil {
+		backToSite(rw, r, st.cfg.Name, "Not changed: "+err.Error()+".")
+		return
+	}
+	state := "off"
+	if on {
+		state = "on"
+	}
+	w.h.events.add(st.cfg.Name, "Admin turned %s %s for %s at %s", protoLabel(proto), state, name, st.cfg.Name)
+	backToSite(rw, r, st.cfg.Name, fmt.Sprintf("%s %s for %s.", protoLabel(proto), state, name))
+}
+
+// devicePause stops or resumes sharing a device without removing it.
+func (w *webUI) devicePause(rw http.ResponseWriter, r *http.Request, _ *session) {
+	st := w.site(r.FormValue("site"))
+	if st == nil {
+		http.Error(rw, "unknown site", http.StatusNotFound)
+		return
+	}
+	mac, pause := r.FormValue("mac"), r.FormValue("paused") == "1"
+	var name string
+	err := w.h.editEndpoints(st, func(eps []Endpoint) ([]Endpoint, error) {
+		for i, e := range eps {
+			if e.MAC == mac {
+				name = e.Name
+				eps[i].Paused = pause
+				return eps, nil
+			}
+		}
+		return nil, fmt.Errorf("device not found")
+	})
+	if err != nil {
+		backToSite(rw, r, st.cfg.Name, "Not changed: "+err.Error()+".")
+		return
+	}
+	verb := "Resumed sharing"
+	if pause {
+		verb = "Paused sharing"
+	}
+	w.h.events.add(st.cfg.Name, "Admin: %s %s at %s", strings.ToLower(verb), name, st.cfg.Name)
+	backToSite(rw, r, st.cfg.Name, fmt.Sprintf("%s %s.", verb, name))
 }
 
 func protoHelp(p string) string {
@@ -470,6 +559,7 @@ func (w *webUI) deviceSave(rw http.ResponseWriter, r *http.Request, _ *session) 
 		}
 		for i, e := range eps {
 			if e.MAC == orig {
+				ep.Paused = e.Paused
 				eps[i] = ep
 				verb = "updated"
 				return eps, nil
