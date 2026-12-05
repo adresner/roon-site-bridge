@@ -46,7 +46,12 @@ type Hub struct {
 	tun *net.UDPConn
 	ls  map[byte]*net.UDPConn // discovery listeners by protocol
 	raw *rawSender
+	l2  *l2Sender
 	dd  *dedup
+
+	macMu   sync.Mutex
+	coreMAC map[string]net.HardwareAddr // Core IP -> MAC, for multicast-to-unicast delivery
+	macAt   time.Time
 
 	delivered atomic.Uint64 // datagrams handed to the Core
 	started   time.Time
@@ -73,6 +78,9 @@ func NewHub(cfg *Config, cfgPath string) (*Hub, error) {
 		h.byIP[addr.IP.String()] = st
 	}
 	if h.raw, err = newRawSender(); err != nil {
+		return nil, err
+	}
+	if h.l2, err = newL2Sender(cfg.Interface); err != nil {
 		return nil, err
 	}
 	tunAddr, err := net.ResolveUDPAddr("udp4", cfg.TunnelListen)
@@ -237,6 +245,25 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 	}
 	ipStr := m.SrcIP.String()
 	h.events.addThrottled("ep:"+s.cfg.Name+":"+ipStr+":"+p.Name, time.Minute, s.cfg.Name, "%s (%s, %s) → Core: %s discovery", s.nameForIP(ipStr), ipStr, s.cfg.Name, protoLabel(p.Name))
+	// mDNS: Roon only takes AirPlay announcements that arrive addressed to the mDNS group.
+	// Send exactly that, but in a frame addressed to the Core's MAC, so only the Core gets it.
+	if p.ID == ProtoMDNS && h.cfg.CoreDelivery != "broadcast" {
+		for _, c := range h.cores {
+			mac := h.coreMACFor(c)
+			var err error
+			if mac != nil {
+				err = h.l2.send(mac, m.SrcIP, m.SrcPort, p.Group, uint16(p.Port), m.Payload)
+			} else {
+				err = h.raw.send(m.SrcIP, m.SrcPort, c, m.DstPort, m.Payload) // fallback
+			}
+			if err != nil {
+				log.Printf("[hub] deliver %s %s:%d -> %s failed: %v", p.Name, m.SrcIP, m.SrcPort, c, err)
+				continue
+			}
+			h.delivered.Add(1)
+		}
+		return
+	}
 	var dsts []net.IP
 	if h.cfg.CoreDelivery == "broadcast" {
 		dsts = []net.IP{h.bcast, p.Group}
@@ -325,4 +352,21 @@ func (h *Hub) statusServer() {
 	if err := http.ListenAndServe(h.cfg.StatusListen, mux); err != nil {
 		log.Printf("[hub] status server: %v", err)
 	}
+}
+
+// coreMACFor returns the Core's MAC from the neighbor table (refreshed at most every 30 s,
+// so a Core that moves to new hardware is followed).
+func (h *Hub) coreMACFor(ip net.IP) net.HardwareAddr {
+	h.macMu.Lock()
+	defer h.macMu.Unlock()
+	if h.coreMAC == nil || time.Since(h.macAt) > 30*time.Second {
+		h.coreMAC = map[string]net.HardwareAddr{}
+		h.macAt = time.Now()
+		for _, c := range h.cores {
+			if mac := macOf(h.cfg.Interface, c); mac != nil {
+				h.coreMAC[c.String()] = mac
+			}
+		}
+	}
+	return h.coreMAC[ip.String()]
 }

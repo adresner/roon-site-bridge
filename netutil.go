@@ -262,3 +262,52 @@ func sweep(n *net.IPNet) {
 		}
 	}
 }
+
+// l2Sender sends an IP packet in an Ethernet frame addressed to one MAC. Used to hand the
+// Core a multicast-addressed packet (e.g. an mDNS announcement to 224.0.0.251) that only
+// the Core receives: the frame is unicast, so no other device on the LAN sees it.
+type l2Sender struct {
+	fd      int
+	ifindex int
+}
+
+func newL2Sender(iface string) (*l2Sender, error) {
+	ifi, err := net.InterfaceByName(iface)
+	if err != nil {
+		return nil, err
+	}
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons(syscall.ETH_P_IP)))
+	if err != nil {
+		return nil, fmt.Errorf("packet socket (needs root/CAP_NET_RAW): %w", err)
+	}
+	return &l2Sender{fd: fd, ifindex: ifi.Index}, nil
+}
+
+func htons(v uint16) uint16 { return v<<8 | v>>8 }
+
+func (l *l2Sender) send(dstMAC net.HardwareAddr, src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
+	sa := &syscall.SockaddrLinklayer{Protocol: htons(syscall.ETH_P_IP), Ifindex: l.ifindex, Halen: 6}
+	copy(sa.Addr[:], dstMAC)
+	return syscall.Sendto(l.fd, buildIPv4UDP(src, sport, dst, dport, payload), 0, sa)
+}
+
+// macOf looks up an IPv4 neighbor's MAC on dev, poking it once to fill the table if needed.
+func macOf(dev string, ip net.IP) net.HardwareAddr {
+	for try := 0; try < 2; try++ {
+		if ents, err := readARP(dev); err == nil {
+			for _, e := range ents {
+				if e.IP.Equal(ip) {
+					if hw, err := net.ParseMAC(e.MAC); err == nil {
+						return hw
+					}
+				}
+			}
+		}
+		if c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip, Port: 9}); err == nil {
+			c.Write([]byte{0})
+			c.Close()
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return nil
+}
