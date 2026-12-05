@@ -89,3 +89,66 @@ func TestFromCore(t *testing.T) {
 		t.Fatal("raat must pass")
 	}
 }
+
+// Real Cabin Sonos answers carry AAAA records; after stripping, the packet must still parse,
+// keep the same AirPlay names, A records and SRV ports, and contain no AAAA.
+func TestStripAAAA(t *testing.T) {
+	f, err := os.Open("testdata/mdns-sonos-answers.hex")
+	if err != nil {
+		t.Skip("no samples")
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	stripped := 0
+	for sc.Scan() {
+		b, _ := hex.DecodeString(strings.TrimSpace(sc.Text()))
+		out := mdnsStripAAAA(b)
+		if out == nil {
+			t.Fatal("parse failed")
+		}
+		if hasType(t, out, 28) {
+			t.Fatal("AAAA left in")
+		}
+		if !hasType(t, out, 1) || !hasType(t, out, 33) {
+			t.Fatal("A or SRV lost")
+		}
+		if a, b2 := airplayNames(b), airplayNames(out); strings.Join(a, "|") != strings.Join(b2, "|") {
+			t.Fatalf("names changed: %v -> %v", a, b2)
+		}
+		if len(out) != len(b) {
+			stripped++
+		}
+	}
+	if stripped == 0 {
+		t.Fatal("samples had no AAAA? expected some")
+	}
+}
+
+// hasType walks every record of a packet (verifying it parses) and reports whether one has typ.
+func hasType(t *testing.T, b []byte, typ uint16) bool {
+	t.Helper()
+	off, found := 12, false
+	qd := int(binary.BigEndian.Uint16(b[4:]))
+	rr := int(binary.BigEndian.Uint16(b[6:])) + int(binary.BigEndian.Uint16(b[8:])) + int(binary.BigEndian.Uint16(b[10:]))
+	for i := 0; i < qd; i++ {
+		_, n, err := dnsName(b, off)
+		if err != nil {
+			t.Fatal(err)
+		}
+		off = n + 4
+	}
+	for i := 0; i < rr; i++ {
+		_, n, err := dnsName(b, off)
+		if err != nil || n+10 > len(b) {
+			t.Fatalf("record %d unparsable", i)
+		}
+		if binary.BigEndian.Uint16(b[n:]) == typ {
+			found = true
+		}
+		off = n + 10 + int(binary.BigEndian.Uint16(b[n+8:]))
+	}
+	if off != len(b) {
+		t.Fatalf("trailing bytes: %d of %d", off, len(b))
+	}
+	return found
+}

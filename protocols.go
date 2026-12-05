@@ -189,3 +189,123 @@ func airplayNames(b []byte) []string {
 	}
 	return names
 }
+
+// mdnsStripAAAA rebuilds an mDNS response without AAAA records. Remote sites are reached over
+// an IPv4 VPN; a device's IPv6 addresses (often public ones from its ISP) are unreachable from
+// the Core's site, and Roon may try them first and stall. Names are written uncompressed, so
+// removing records can't break compression pointers. Returns the packet unchanged if it has
+// no AAAA record, or nil if it can't be parsed.
+func mdnsStripAAAA(b []byte) []byte {
+	if len(b) < 12 {
+		return nil
+	}
+	counts := [4]int{}
+	for i := range counts {
+		counts[i] = int(binary.BigEndian.Uint16(b[4+2*i:]))
+	}
+	type rr struct {
+		name           string
+		typ, class     uint16
+		ttl            uint32
+		rdata          []byte
+		question, keep bool
+	}
+	var recs [4][]rr
+	off, any := 12, false
+	for sec := 0; sec < 4; sec++ {
+		for i := 0; i < counts[sec]; i++ {
+			name, n, err := dnsName(b, off)
+			if err != nil {
+				return nil
+			}
+			if sec == 0 {
+				if n+4 > len(b) {
+					return nil
+				}
+				recs[0] = append(recs[0], rr{name: name, typ: binary.BigEndian.Uint16(b[n:]), class: binary.BigEndian.Uint16(b[n+2:]), question: true, keep: true})
+				off = n + 4
+				continue
+			}
+			if n+10 > len(b) {
+				return nil
+			}
+			r := rr{name: name, typ: binary.BigEndian.Uint16(b[n:]), class: binary.BigEndian.Uint16(b[n+2:]),
+				ttl: binary.BigEndian.Uint32(b[n+4:]), keep: true}
+			rdlen := int(binary.BigEndian.Uint16(b[n+8:]))
+			rd := n + 10
+			if rd+rdlen > len(b) {
+				return nil
+			}
+			// Expand names inside rdata so the record stays valid without the original packet.
+			switch r.typ {
+			case 12, 5, 39: // PTR, CNAME, DNAME
+				t, _, err := dnsName(b, rd)
+				if err != nil {
+					return nil
+				}
+				r.rdata = encName(t)
+			case 33: // SRV: priority, weight, port, target
+				if rdlen < 7 {
+					return nil
+				}
+				t, _, err := dnsName(b, rd+6)
+				if err != nil {
+					return nil
+				}
+				r.rdata = append(append([]byte(nil), b[rd:rd+6]...), encName(t)...)
+			case 47: // NSEC: next domain name + type bitmaps
+				t, e, err := dnsName(b, rd)
+				if err != nil || e > rd+rdlen {
+					return nil
+				}
+				r.rdata = append(encName(t), b[e:rd+rdlen]...)
+			default:
+				r.rdata = append([]byte(nil), b[rd:rd+rdlen]...)
+			}
+			if r.typ == 28 { // AAAA
+				r.keep, any = false, true
+			}
+			recs[sec] = append(recs[sec], r)
+			off = rd + rdlen
+		}
+	}
+	if !any {
+		return b
+	}
+	out := append([]byte(nil), b[:12]...)
+	for sec := 0; sec < 4; sec++ {
+		kept := 0
+		for _, r := range recs[sec] {
+			if !r.keep {
+				continue
+			}
+			kept++
+			out = append(out, encName(r.name)...)
+			out = binary.BigEndian.AppendUint16(out, r.typ)
+			out = binary.BigEndian.AppendUint16(out, r.class)
+			if r.question {
+				continue
+			}
+			out = binary.BigEndian.AppendUint32(out, r.ttl)
+			out = binary.BigEndian.AppendUint16(out, uint16(len(r.rdata)))
+			out = append(out, r.rdata...)
+		}
+		binary.BigEndian.PutUint16(out[4+2*sec:], uint16(kept))
+	}
+	return out
+}
+
+func encName(n string) []byte {
+	var b []byte
+	for _, l := range strings.Split(strings.TrimSuffix(n, "."), ".") {
+		if l == "" {
+			continue
+		}
+		if len(l) > 63 {
+			l = l[:63]
+		}
+		b = append(b, byte(len(l)))
+		b = append(b, l...)
+	}
+	return append(b, 0)
+}

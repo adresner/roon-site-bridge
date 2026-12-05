@@ -247,6 +247,14 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 	h.events.addThrottled("ep:"+s.cfg.Name+":"+ipStr+":"+p.Name, time.Minute, s.cfg.Name, "%s (%s, %s) → Core: %s discovery", s.nameForIP(ipStr), ipStr, s.cfg.Name, protoLabel(p.Name))
 	// mDNS: Roon only takes AirPlay announcements that arrive addressed to the mDNS group.
 	// Send exactly that, but in a frame addressed to the Core's MAC, so only the Core gets it.
+	if p.ID == ProtoMDNS {
+		// Remote IPv6 addresses are unreachable over the IPv4 VPN; don't let Roon try them.
+		if pkt := mdnsStripAAAA(m.Payload); pkt != nil {
+			m.Payload = pkt
+		} else {
+			return
+		}
+	}
 	if p.ID == ProtoMDNS && h.cfg.CoreDelivery != "broadcast" {
 		for _, c := range h.cores {
 			mac := h.coreMACFor(c)
