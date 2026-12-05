@@ -15,7 +15,7 @@ import (
 const roonCoreServiceID = "00720724-5143-4a9b-abac-0e50cba674bb"
 
 type coreInfo struct {
-	IP, Name, Version, ID string
+	IP, Name, Version, ID, HTTPPort string
 }
 
 func soodEncode(typ byte, props [][2]string) []byte {
@@ -86,7 +86,7 @@ func detectCores(lanIP, bcast net.IP, wait time.Duration) ([]coreInfo, error) {
 			continue
 		}
 		ip := src.IP.To4().String()
-		found[ip] = coreInfo{IP: ip, Name: p["name"], Version: p["display_version"], ID: p["unique_id"]}
+		found[ip] = coreInfo{IP: ip, Name: p["name"], Version: p["display_version"], ID: p["unique_id"], HTTPPort: p["http_port"]}
 	}
 	var out []coreInfo
 	for _, v := range found {

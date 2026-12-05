@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,12 +47,16 @@ type Hub struct {
 	sites   []*siteState
 	byIP    map[string]*siteState
 
-	tun *net.UDPConn
-	ls  map[byte]*net.UDPConn // discovery listeners by protocol
-	raw *rawSender
-	l2  *l2Sender
-	si  *standInMgr
-	dd  *dedup
+	tun  *net.UDPConn
+	ls   map[byte]*net.UDPConn // discovery listeners by protocol
+	raw  *rawSender
+	l2   *l2Sender
+	si   *standInMgr
+	roon *roonClient
+
+	namesMu sync.Mutex
+	names   map[string]string // normalized device name (as it announces itself) -> site
+	dd      *dedup
 
 	macMu   sync.Mutex
 	coreMAC map[string]net.HardwareAddr // Core IP -> MAC, for multicast-to-unicast delivery
@@ -130,6 +136,8 @@ func (h *Hub) Run() {
 	h.events.add("", "Hub %s started", version)
 	go h.statusServer()
 	go h.webServer()
+	h.roon = newRoonClient(h)
+	go h.roon.run()
 	go h.watchdog()
 	for i := range protocols {
 		go h.captureLoop(&protocols[i])
@@ -296,6 +304,7 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 	if h.dd.dup(m.SrcIP, m.SrcPort, m.Payload) {
 		return
 	}
+	h.learnNames(s.cfg.Name, p, m.Payload)
 	ipStr := m.SrcIP.String()
 	h.events.addThrottled("ep:"+s.cfg.Name+":"+ipStr+":"+p.Name, time.Minute, s.cfg.Name, "%s (%s, %s) → Core: %s discovery", s.nameForIP(ipStr), ipStr, s.cfg.Name, protoLabel(p.Name))
 	// mDNS: Roon only takes AirPlay announcements that arrive addressed to the mDNS group.
@@ -478,4 +487,78 @@ func restartSoon(why string) {
 		log.Printf("[hub] restarting: %s", why)
 		os.Exit(0)
 	}()
+}
+
+// learnNames remembers the names remote devices announce (AirPlay instance names, Roon Ready
+// SOOD names), so the web admin can tell which Roon zones are remote.
+func (h *Hub) learnNames(site string, p *protoDef, pkt []byte) {
+	var names []string
+	switch p.ID {
+	case ProtoMDNS:
+		names = airplayNames(pkt)
+	case ProtoRAAT:
+		if _, props, ok := soodDecode(pkt); ok {
+			for k, v := range props {
+				if strings.Contains(k, "name") && v != "" {
+					names = append(names, v)
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	h.namesMu.Lock()
+	defer h.namesMu.Unlock()
+	h.loadNamesLocked()
+	changed := false
+	for _, n := range names {
+		if k := normName(n); h.names[k] != site {
+			h.names[k] = site
+			changed = true
+		}
+	}
+	if changed { // keep across restarts: a connected Roon Ready device may not announce for weeks
+		if b, err := json.MarshalIndent(h.names, "", "  "); err == nil {
+			os.WriteFile(h.namesPath(), append(b, '\n'), 0o600)
+		}
+	}
+}
+
+func (h *Hub) namesPath() string { return filepath.Join(filepath.Dir(h.cfgPath), "learned-names.json") }
+
+func (h *Hub) loadNamesLocked() {
+	if h.names != nil {
+		return
+	}
+	h.names = map[string]string{}
+	if b, err := os.ReadFile(h.namesPath()); err == nil {
+		json.Unmarshal(b, &h.names)
+	}
+}
+
+func (h *Hub) remoteNames() map[string]string {
+	out := map[string]string{}
+	for _, s := range h.sites {
+		for _, e := range s.endpoints() {
+			out[normName(e.Name)] = s.cfg.Name
+		}
+	}
+	h.namesMu.Lock()
+	defer h.namesMu.Unlock()
+	h.loadNamesLocked()
+	for k, v := range h.names {
+		out[k] = v
+	}
+	return out
+}
+
+// normName lower-cases a device name and drops a trailing "(Model)" that Roon adds,
+// e.g. "Dining Room Sonos (Sonos Five)" -> "dining room sonos".
+func normName(n string) string {
+	n = strings.TrimSpace(n)
+	if i := strings.LastIndex(n, " ("); i > 0 && strings.HasSuffix(n, ")") {
+		n = n[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(n))
 }

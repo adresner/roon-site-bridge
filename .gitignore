@@ -6,3 +6,4 @@ config-backups/
 /roon-site-bridge.prev
 /roon-site-bridge.new
 *.tmp
+learned-names.json

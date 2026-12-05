@@ -14,6 +14,34 @@
   <div><span class="k">Delivered to Core</span><span class="v">{{.Delivered}}</span></div>
 </section>
 
+<section class="card" id="roon" data-live-id="roon">{{with .Roon}}
+  <div class="card-head">
+    <h2>Roon</h2>
+    {{if eq .State "connected"}}<span class="pill good">connected</span>
+    {{else if eq .State "waiting"}}<span class="pill bad">needs approval</span>
+    {{else if eq .State "error"}}<span class="pill bad">not connected</span>
+    {{else}}<span class="pill">connecting…</span>{{end}}
+    <span class="muted small">{{.CoreName}}{{if .CoreVersion}} · Roon {{.CoreVersion}}{{end}}</span>
+  </div>
+  {{if eq .State "waiting"}}<p class="warn small">In Roon, open <strong>Settings → Extensions</strong> and click <strong>Enable</strong> next to <strong>Roon Site Bridge</strong>. Then zones show up here.</p>{{end}}
+  {{if eq .State "error"}}<p class="err small">{{.Detail}}. Retrying every 10 s.</p>{{end}}
+  {{if .Zones}}
+  <div class="table"><table>
+    <thead><tr><th>Zone</th><th>State</th><th>Now playing</th><th></th></tr></thead>
+    <tbody>{{range .Zones}}
+    <tr>
+      <td data-l="Zone"><strong>{{.Name}}</strong>{{if .Remote}} <span class="tag site">{{.RemoteSite}}</span>{{end}}{{if ne .Outputs .Name}}<br><span class="muted small">{{.Outputs}}</span>{{end}}</td>
+      <td data-l="State">{{if eq .State "playing"}}<span class="pill good">playing</span>{{else if eq .State "loading"}}<span class="pill">loading</span>{{else}}<span class="muted">{{.State}}</span>{{end}}</td>
+      <td data-l="Now playing">{{if .Line1}}{{.Line1}}<br><span class="muted small">{{.Line2}}{{if .Progress}} · {{.Progress}}{{end}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td class="right actions">
+        {{if eq .State "playing"}}{{if .CanPause}}<form method="post" action="/roon/control" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="zone" value="{{.ID}}"><input type="hidden" name="control" value="pause"><button class="btn">Pause</button></form>{{end}}
+        {{else if .CanPlay}}<form method="post" action="/roon/control" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="zone" value="{{.ID}}"><input type="hidden" name="control" value="play"><button class="btn">Play</button></form>{{end}}
+      </td>
+    </tr>{{end}}
+    </tbody></table></div>
+  {{else if eq .State "connected"}}<p class="muted small">No zones yet.</p>{{end}}
+{{end}}</section>
+
 {{range .Sites}}{{$site := .Name}}
 <section class="card" id="site-{{.Name}}" data-live-id="site-{{.Name}}">
   <div class="card-head">

@@ -217,3 +217,29 @@ func TestParseRangeAndAssign(t *testing.T) {
 		t.Fatal("full range not reported")
 	}
 }
+
+func TestMooRoundTrip(t *testing.T) {
+	b := mooEncode("MOO/1 REQUEST com.roonlabs.registry:1/info", 7, map[string]any{"a": 1})
+	m, err := mooParse(b)
+	if err != nil || m.Verb != "REQUEST" || m.Service != "com.roonlabs.registry:1" || m.Name != "info" || m.ReqID != 7 || string(m.Body) != `{"a":1}` {
+		t.Fatalf("%+v %v", m, err)
+	}
+	m, err = mooParse([]byte("MOO/1 CONTINUE Registered\nRequest-Id: 1\n\n"))
+	if err != nil || m.Verb != "CONTINUE" || m.Name != "Registered" || m.Body != nil {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if _, err := mooParse([]byte("MOO/1 COMPLETE Success\n\n")); err == nil {
+		t.Fatal("missing Request-Id accepted")
+	}
+}
+
+func TestMatchRemote(t *testing.T) {
+	names := map[string]string{"holo red": "Office", "dining room sonos": "Cabin", "living room arc": "Cabin", "iphone": "Office"}
+	for dev, want := range map[string]string{"Holo Audio Red ()": "Office", "Dining Room Sonos (Sonos Five)": "Cabin",
+		"Living Room Arc (Arc)": "Cabin", "Sonos Arc": "", "KEF LSX II": "", "Eversolo T8": ""} {
+		got, _ := matchRemote(names, dev)
+		if got != want {
+			t.Errorf("%q: got %q want %q", dev, got, want)
+		}
+	}
+}

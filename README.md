@@ -93,6 +93,14 @@ Roon's native Sonos support only accepts speakers on the Core's own subnet. We c
 the remote speaker's group layout, then drops players with off-network addresses. **Use AirPlay for
 Sonos at other sites.** It works well, and Roon even recognises models like the Five.
 
+## Roon extension (optional)
+
+The hub is also a Roon extension. In Roon, open **Settings → Extensions** and click **Enable** next to
+**Roon Site Bridge**, once. The Overview page then shows every Roon zone: its state, what's playing,
+and Play/Pause. Zones on remote devices are tagged with their site. Roon's Extensions page shows a
+status line such as "2 of 2 sites online · 6 devices shared". The approval is remembered
+(`roon_tokens` in the config).
+
 ## Health checks
 
 The Overview page lists problems it can detect, each with a fix: a Core that isn't on the hub's

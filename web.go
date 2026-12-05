@@ -110,6 +110,13 @@ func (h *Hub) webServer() {
 	mux.HandleFunc("POST /settings/password", w.auth(w.passwordPost))
 	mux.HandleFunc("POST /settings/save", w.auth(w.settingsSave))
 	mux.HandleFunc("GET /sites", w.auth(w.sitesPage))
+	mux.HandleFunc("POST /roon/control", w.auth(w.roonControl))
+	mux.HandleFunc("GET /api/roon", w.auth(func(rw http.ResponseWriter, r *http.Request, _ *session) {
+		rw.Header().Set("Content-Type", "application/json")
+		w.h.roon.mu.Lock()
+		defer w.h.roon.mu.Unlock()
+		json.NewEncoder(rw).Encode(map[string]any{"state": w.h.roon.state, "detail": w.h.roon.detail, "zones": w.h.roon.zones})
+	}))
 	mux.HandleFunc("POST /sites/save", w.auth(w.siteSave))
 	mux.HandleFunc("POST /sites/delete", w.auth(w.siteDelete))
 	mux.HandleFunc("POST /sites/rotate", w.auth(w.siteRotate))
@@ -327,6 +334,7 @@ func (w *webUI) dashboard(rw http.ResponseWriter, r *http.Request, s *session) {
 		"Delivered": w.h.delivered.Load(),
 		"Events":    w.h.events.recent(8),
 		"Findings":  w.h.checks(),
+		"Roon":      w.roonView(),
 		"Msg":       r.URL.Query().Get("msg"),
 		"AllProtos": allProtos(),
 	})
@@ -717,4 +725,28 @@ func fmtAgo(sec int) string {
 		return fmt.Sprintf("%dh %dm ago", sec/3600, sec%3600/60)
 	}
 	return fmt.Sprintf("%dd ago", sec/86400)
+}
+
+// remoteNames maps lower-cased names of shared remote devices (as configured, and as their
+// AirPlay announcements name them) to their site, to spot remote zones in Roon.
+func (w *webUI) roonView() roonView {
+	if w.h.roon == nil {
+		return roonView{State: "off"}
+	}
+	return w.h.roon.view(w.h.remoteNames())
+}
+
+func (w *webUI) roonControl(rw http.ResponseWriter, r *http.Request, _ *session) {
+	zone, ctl := r.FormValue("zone"), r.FormValue("control")
+	switch ctl {
+	case "play", "pause", "stop", "playpause", "next", "previous":
+	default:
+		http.Error(rw, "bad control", http.StatusBadRequest)
+		return
+	}
+	msg := "Sent " + ctl + "."
+	if err := w.h.roon.control(zone, ctl); err != nil {
+		msg = "Roon: " + err.Error()
+	}
+	http.Redirect(rw, r, "/?msg="+url.QueryEscape(msg)+"#roon", http.StatusSeeOther)
 }
