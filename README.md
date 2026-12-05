@@ -74,6 +74,19 @@ Then enable the device in Roon (**Settings → Audio**).
 | **AirPlay** | AirPlay speakers, including Sonos at remote sites. For a Sonos stereo pair, share the speaker that announces AirPlay. |
 | **Sonos** | Native Sonos, **only useful on the Core's own network** (see below). |
 
+### AirPlay needs stand-in addresses
+
+Roon sends AirPlay audio to the address an announcement *comes from*, and it only trusts senders on
+its own network. So each remote AirPlay device gets a **stand-in**: a spare IP on the Core's network
+that the hub holds and forwards (NAT) to the real device. Set a range of spare addresses outside
+your DHCP pool under **Settings → Stand-in addresses** (e.g. `10.1.0.240-10.1.0.249`). The bridge
+assigns them automatically. Without stand-ins, remote AirPlay devices show up in Roon but play silence.
+If you enabled a remote AirPlay device in Roon before setting up stand-ins, restart Roon Server
+once, so it forgets the old address.
+
+The hub needs `nft` (nftables) and `ip` (iproute2), and must be allowed to change its own network
+settings (root, or `NET_ADMIN` in a container). It forwards only stand-in traffic.
+
 ### Sonos
 
 Roon's native Sonos support only accepts speakers on the Core's own subnet. We checked: Roon reads
