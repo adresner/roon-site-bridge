@@ -1,0 +1,78 @@
+{{define "title"}}Sites · Roon Site Bridge{{end}}
+{{define "content"}}
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
+<section class="summary">
+  <div><span class="k">Roon Core</span><span class="v">{{join .Cores ", "}}</span></div>
+  <div><span class="k">Hub up</span><span class="v">{{.Uptime}}</span></div>
+  <div><span class="k">Delivered to Core</span><span class="v">{{.Delivered}}</span></div>
+</section>
+
+{{range .Sites}}{{$site := .Name}}
+<section class="card">
+  <div class="card-head">
+    <h2>{{.Name}}</h2>
+    {{if .Online}}<span class="pill good">online</span>{{else}}<span class="pill bad">offline</span>{{end}}
+    <span class="muted small">agent {{.AgentIP}}{{if .AgentVersion}} · v{{.AgentVersion}}{{end}} · heartbeat {{.Heartbeat}}</span>
+  </div>
+  <p class="muted small">Core → site {{.Out}} · site → Core {{.In}}{{if .Rejected}} · <span class="err-text">rejected {{.Rejected}}</span>{{end}}</p>
+
+  <h3>Shared with the Core</h3>
+  {{if .Shared}}
+  <div class="table">
+  <table>
+    <thead><tr><th>Device</th><th>Protocols</th><th>Address</th><th>Last heard</th><th></th></tr></thead>
+    <tbody>
+    {{range .Shared}}
+    <tr>
+      <td data-l="Device"><strong>{{.Name}}</strong><br><span class="mono muted">{{.MAC}}</span></td>
+      <td data-l="Protocols">{{range .Protocols}}<span class="tag {{.}}">{{proto .}}</span> {{end}}</td>
+      <td data-l="Address" class="mono">{{if .IPs}}{{join .IPs ", "}}{{else}}<span class="muted">not on network</span>{{end}}</td>
+      <td data-l="Last heard">{{if .Heard}}{{.LastHeard}}{{else}}<span class="muted">not yet</span>{{end}}</td>
+      <td class="right"><a class="btn" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;edit=1">Edit</a></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}<p class="muted">Nothing shared yet.</p>{{end}}
+
+  <h3>Seen on the network, not shared</h3>
+  {{if .NotShared}}
+  <div class="table">
+  <table>
+    <thead><tr><th>Kind</th><th>MAC</th><th>Address</th><th>Seen</th><th></th></tr></thead>
+    <tbody>
+    {{range .NotShared}}
+    <tr>
+      <td data-l="Kind"><span class="tag {{if eq .Kind "Sonos"}}sonos{{else}}raat{{end}}">{{.Kind}}</span></td>
+      <td data-l="MAC" class="mono">{{if .MAC}}{{.MAC}}{{else}}<span class="muted">unknown yet</span>{{end}}</td>
+      <td data-l="Address" class="mono">{{.IP}}</td>
+      <td data-l="Seen">{{.Packets}} pkts, {{ago .AgoSec}}</td>
+      <td class="right">{{if .MAC}}<a class="btn primary" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;kind={{.Kind}}&amp;ip={{.IP}}">Share…</a>{{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}<p class="muted small">Nothing else heard recently. Roon apps and devices show up here while they search for a Core.</p>{{end}}
+
+  <p><a class="btn" href="/device?site={{.Name}}">+ Add a device by MAC</a></p>
+</section>
+{{end}}
+
+<section class="card">
+  <div class="card-head"><h2>Recent activity</h2><a class="small" href="/activity">all →</a></div>
+  <ul class="events">
+  {{range .Events}}<li><span class="mono muted">{{clock .Time}}</span> {{.Text}}</li>{{else}}<li class="muted">Nothing yet.</li>{{end}}
+  </ul>
+</section>
+<script>
+// Refresh live numbers every 15 s, but never while you're typing or the tab is hidden.
+setInterval(function () {
+  if (document.hidden) return;
+  var a = document.activeElement;
+  if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) return;
+  location.replace(location.pathname);
+}, 15000);
+</script>
+{{end}}

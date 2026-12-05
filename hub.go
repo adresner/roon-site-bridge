@@ -15,7 +15,7 @@ import (
 const offlineAfter = 35 * time.Second
 
 type siteState struct {
-	cfg  Site
+	cfg  Site // Name, Agent, Key are fixed; Endpoints change at runtime (guarded by mu)
 	key  []byte
 	addr *net.UDPAddr
 
@@ -23,6 +23,7 @@ type siteState struct {
 	lastHB    time.Time
 	online    bool
 	agentInfo json.RawMessage
+	report    agentReport
 
 	discoveryOut atomic.Uint64 // Core datagrams sent to this site
 	repliesIn    atomic.Uint64 // endpoint datagrams received from this site
@@ -30,14 +31,18 @@ type siteState struct {
 }
 
 type Hub struct {
-	cfg    *Config
-	lanIP  net.IP
-	lanNet *net.IPNet
-	bcast  net.IP
-	cores  []net.IP
-	coreOK map[string]bool
-	sites  []*siteState
-	byIP   map[string]*siteState
+	cfg     *Config
+	cfgPath string
+	cfgMu   sync.Mutex // serializes config edits
+	events  *eventLog
+	web     *webUI
+	lanIP   net.IP
+	lanNet  *net.IPNet
+	bcast   net.IP
+	cores   []net.IP
+	coreOK  map[string]bool
+	sites   []*siteState
+	byIP    map[string]*siteState
 
 	tun *net.UDPConn
 	ls  map[byte]*net.UDPConn // discovery listeners by protocol
@@ -48,9 +53,9 @@ type Hub struct {
 	started   time.Time
 }
 
-func NewHub(cfg *Config) (*Hub, error) {
-	h := &Hub{cfg: cfg, coreOK: map[string]bool{}, byIP: map[string]*siteState{}, ls: map[byte]*net.UDPConn{},
-		dd: newDedup(250 * time.Millisecond), started: time.Now()}
+func NewHub(cfg *Config, cfgPath string) (*Hub, error) {
+	h := &Hub{cfg: cfg, cfgPath: cfgPath, coreOK: map[string]bool{}, byIP: map[string]*siteState{}, ls: map[byte]*net.UDPConn{},
+		dd: newDedup(250 * time.Millisecond), started: time.Now(), events: newEventLog(300)}
 	var err error
 	if h.lanIP, h.lanNet, err = ifaceIPv4(cfg.Interface); err != nil {
 		return nil, err
@@ -95,9 +100,11 @@ func (h *Hub) Run() {
 	log.Printf("[hub] %s on %s (%s), cores %v, delivery=%s, tunnel %s, %d site(s)",
 		version, h.cfg.Interface, h.lanIP, h.cfg.CoreIPs, h.cfg.CoreDelivery, h.cfg.TunnelListen, len(h.sites))
 	for _, s := range h.sites {
-		log.Printf("[hub] site %s -> agent %s, %d endpoint(s)", s.cfg.Name, s.addr, len(s.cfg.Endpoints))
+		log.Printf("[hub] site %s -> agent %s, %d endpoint(s)", s.cfg.Name, s.addr, len(s.endpoints()))
 	}
+	h.events.add("", "Hub %s started", version)
 	go h.statusServer()
+	go h.webServer()
 	go h.watchdog()
 	for i := range protocols {
 		go h.captureLoop(&protocols[i])
@@ -127,9 +134,10 @@ func (h *Hub) captureLoop(p *protoDef) {
 			continue
 		}
 		for _, s := range h.sites {
-			if !siteHas(s.cfg, p.Name) {
+			if !siteHas(s.endpoints(), p.Name) {
 				continue
 			}
+			h.events.addThrottled("search:"+p.Name+":"+s.cfg.Name, time.Minute, s.cfg.Name, "Core searched for %s devices → sent to %s", protoLabel(p.Name), s.cfg.Name)
 			m := &Msg{Type: TypeDiscovery, Proto: p.ID, SrcIP: ip, SrcPort: uint16(src.Port), DstPort: uint16(p.Port), Payload: pkt}
 			s.mu.Lock()
 			addr := s.addr
@@ -177,13 +185,46 @@ func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
 	wasOnline := s.online
 	s.lastHB, s.online = time.Now(), true
 	s.agentInfo = json.RawMessage(m.Payload)
+	var rep agentReport
+	if json.Unmarshal(m.Payload, &rep) == nil {
+		s.report = rep
+	}
 	s.addr = src // follow the agent's actual source port
 	s.mu.Unlock()
 	if !wasOnline {
 		log.Printf("[hub] site %s agent ONLINE (%s)", s.cfg.Name, src)
+		h.events.add(s.cfg.Name, "%s agent online (%s)", s.cfg.Name, src.IP)
 	}
-	cfg, _ := json.Marshal(map[string]any{"endpoints": s.cfg.Endpoints})
-	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), src)
+	h.pushConfig(s)
+}
+
+// pushConfig sends the site's current allow-list to its agent.
+func (h *Hub) pushConfig(s *siteState) {
+	cfg, _ := json.Marshal(map[string]any{"endpoints": s.endpoints()})
+	s.mu.Lock()
+	addr := s.addr
+	s.mu.Unlock()
+	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), addr)
+}
+
+func (s *siteState) endpoints() []Endpoint {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Endpoint(nil), s.cfg.Endpoints...)
+}
+
+// nameForIP finds which shared endpoint the agent last reported at this IP.
+func (s *siteState) nameForIP(ip string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.report.Endpoints {
+		for _, x := range e.IPs {
+			if x == ip {
+				return e.Name
+			}
+		}
+	}
+	return ip
 }
 
 // deliverToCore hands an endpoint's datagram to the Core with the endpoint's own address
@@ -196,6 +237,8 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 	if h.dd.dup(m.SrcIP, m.SrcPort, m.Payload) {
 		return
 	}
+	ipStr := m.SrcIP.String()
+	h.events.addThrottled("ep:"+s.cfg.Name+":"+ipStr+":"+p.Name, time.Minute, s.cfg.Name, "%s (%s, %s) → Core: %s discovery", s.nameForIP(ipStr), ipStr, s.cfg.Name, protoLabel(p.Name))
 	var dsts []net.IP
 	if h.cfg.CoreDelivery == "broadcast" {
 		dsts = []net.IP{h.bcast, p.Group}
@@ -221,14 +264,15 @@ func (h *Hub) watchdog() {
 			if s.online && time.Since(s.lastHB) > offlineAfter {
 				s.online = false
 				log.Printf("[hub] site %s agent OFFLINE (no heartbeat for %s)", s.cfg.Name, offlineAfter)
+				h.events.add(s.cfg.Name, "%s agent OFFLINE (no heartbeat for %s)", s.cfg.Name, offlineAfter)
 			}
 			s.mu.Unlock()
 		}
 	}
 }
 
-func siteHas(s Site, proto string) bool {
-	for _, e := range s.Endpoints {
+func siteHas(eps []Endpoint, proto string) bool {
+	for _, e := range eps {
 		if e.Has(proto) {
 			return true
 		}
@@ -257,7 +301,7 @@ func (h *Hub) status() map[string]any {
 		ss := siteStatus{
 			Name: s.cfg.Name, Agent: s.addr.String(), Online: s.online,
 			DiscoveryOut: s.discoveryOut.Load(), RepliesIn: s.repliesIn.Load(), Rejected: s.rejected.Load(),
-			Allowed: s.cfg.Endpoints, AgentInfo: s.agentInfo,
+			Allowed: append([]Endpoint(nil), s.cfg.Endpoints...), AgentInfo: s.agentInfo,
 		}
 		if !s.lastHB.IsZero() {
 			ss.LastSeenSec = float64(int(time.Since(s.lastHB).Seconds()*10)) / 10

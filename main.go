@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +19,7 @@ import (
 	"time"
 )
 
-var version = "0.2.1"
+var version = "0.3.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `roon-site-bridge %s
@@ -27,6 +28,9 @@ usage:
   roon-site-bridge [-config FILE]     run as hub or agent (role comes from the config)
   roon-site-bridge genkey             print a new random site key
   roon-site-bridge status [ADDR]      show hub status (default 127.0.0.1:8099)
+  roon-site-bridge passwd [-config FILE] [-random]
+                                      set the web admin password (reads it from stdin,
+                                      or -random prints a new one)
   roon-site-bridge version
 `, version)
 }
@@ -48,6 +52,8 @@ func main() {
 				addr = os.Args[2]
 			}
 			os.Exit(printStatus(addr))
+		case "passwd":
+			os.Exit(passwd(os.Args[2:]))
 		case "help", "-h", "--help":
 			usage()
 			return
@@ -64,7 +70,7 @@ func main() {
 	}
 	switch cfg.Role {
 	case "hub":
-		h, err := NewHub(cfg)
+		h, err := NewHub(cfg, *cfgPath)
 		if err != nil {
 			log.Fatalf("hub: %v", err)
 		}
@@ -142,5 +148,41 @@ func printStatus(addr string) int {
 			fmt.Printf("    seen    %-18s %s  %-15s %d pkts, %ds ago  (not shared)\n", c.Kind, mac, c.IP, c.Packets, c.AgoSec)
 		}
 	}
+	return 0
+}
+
+func passwd(args []string) int {
+	fs := flag.NewFlagSet("passwd", flag.ExitOnError)
+	path := fs.String("config", "/opt/roon-site-bridge/config.json", "hub config file")
+	random := fs.Bool("random", false, "generate a random password and print it")
+	fs.Parse(args)
+	if c, err := LoadConfig(*path); err != nil || c.Role != "hub" {
+		fmt.Fprintln(os.Stderr, "passwd: needs a valid hub config:", *path, err)
+		return 1
+	}
+	var pw string
+	if *random {
+		pw = randomPassword()
+	} else {
+		fmt.Fprint(os.Stderr, "New admin password (at least 8 characters): ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		pw = strings.TrimRight(line, "\r\n")
+		if len(pw) < 8 {
+			fmt.Fprintln(os.Stderr, "\npasswd: too short")
+			return 1
+		}
+	}
+	h, err := hashPassword(pw)
+	if err == nil {
+		err = updateConfigFile(*path, "admin_password_hash", h)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "passwd:", err)
+		return 1
+	}
+	if *random {
+		fmt.Println(pw)
+	}
+	fmt.Fprintln(os.Stderr, "admin password saved (takes effect immediately, no restart needed)")
 	return 0
 }

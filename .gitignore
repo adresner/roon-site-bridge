@@ -2,3 +2,7 @@ config.json
 dist/
 /roon-site-bridge
 config.json.bak-*
+config-backups/
+/roon-site-bridge.prev
+/roon-site-bridge.new
+*.tmp

@@ -1,0 +1,539 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web/*.html web/style.css
+var webFS embed.FS
+
+// agentReport is what an agent sends in its heartbeat (see Agent.report).
+type agentReport struct {
+	Site      string       `json:"site"`
+	Version   string       `json:"version"`
+	LanIP     string       `json:"lan_ip"`
+	Uptime    int          `json:"uptime_sec"`
+	Endpoints []epReport   `json:"endpoints"`
+	NotShared []candReport `json:"not_shared"`
+}
+
+const (
+	sessionCookie = "rsb_session"
+	sessionTTL    = 30 * 24 * time.Hour
+)
+
+type session struct {
+	csrf    string
+	expires time.Time
+}
+
+type webUI struct {
+	h        *Hub
+	tmpl     map[string]*template.Template
+	mu       sync.Mutex
+	sessions map[string]*session
+	fails    map[string]int // failed logins per client IP (reset on success)
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (h *Hub) webServer() {
+	if strings.EqualFold(h.cfg.WebListen, "off") {
+		return
+	}
+	w := &webUI{h: h, sessions: map[string]*session{}, fails: map[string]int{}, tmpl: map[string]*template.Template{}}
+	h.web = w
+	funcs := template.FuncMap{
+		"ago":   fmtAgo,
+		"since": func(t time.Time) string { return fmtAgo(int(time.Since(t).Seconds())) },
+		"clock": func(t time.Time) string { return t.Format("15:04:05") },
+		"proto": protoLabel,
+		"join":  strings.Join,
+		"has": func(list []string, s string) bool {
+			for _, x := range list {
+				if x == s {
+					return true
+				}
+			}
+			return false
+		},
+	}
+	for _, page := range []string{"login", "dashboard", "device", "activity", "settings"} {
+		w.tmpl[page] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/layout.html", "web/"+page+".html"))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /style.css", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/css; charset=utf-8")
+		rw.Header().Set("Cache-Control", "max-age=300")
+		b, _ := webFS.ReadFile("web/style.css")
+		rw.Write(b)
+	})
+	mux.HandleFunc("GET /login", w.loginPage)
+	mux.HandleFunc("POST /login", w.loginPost)
+	mux.HandleFunc("POST /logout", w.auth(w.logout))
+	mux.HandleFunc("GET /{$}", w.auth(w.dashboard))
+	mux.HandleFunc("GET /device", w.auth(w.devicePage))
+	mux.HandleFunc("POST /device/save", w.auth(w.deviceSave))
+	mux.HandleFunc("POST /device/delete", w.auth(w.deviceDelete))
+	mux.HandleFunc("GET /activity", w.auth(w.activity))
+	mux.HandleFunc("GET /settings", w.auth(w.settings))
+	mux.HandleFunc("POST /settings/password", w.auth(w.passwordPost))
+	mux.HandleFunc("GET /api/status", w.auth(func(rw http.ResponseWriter, r *http.Request, _ *session) {
+		rw.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(rw).Encode(h.status())
+	}))
+	srv := &http.Server{Addr: h.cfg.WebListen, Handler: secHeaders(mux), ReadHeaderTimeout: 10 * time.Second}
+	if readPasswordHash(h.cfgPath) == "" {
+		log.Printf("[web] admin password not set — run: roon-site-bridge passwd")
+	}
+	log.Printf("[web] admin UI on http://%s", displayAddr(h.cfg.WebListen, h.lanIP))
+	if err := srv.ListenAndServe(); err != nil {
+		log.Printf("[web] %v", err)
+	}
+}
+
+func displayAddr(listen string, lan net.IP) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || host == "" || host == "0.0.0.0" {
+		return net.JoinHostPort(lan.String(), port)
+	}
+	return listen
+}
+
+func secHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		hd := rw.Header()
+		hd.Set("X-Frame-Options", "DENY")
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("Referrer-Policy", "same-origin")
+		hd.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+		next.ServeHTTP(rw, r)
+	})
+}
+
+// --- auth ---
+
+func (w *webUI) auth(next func(http.ResponseWriter, *http.Request, *session)) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(sessionCookie)
+		var s *session
+		if err == nil {
+			w.mu.Lock()
+			s = w.sessions[c.Value]
+			if s != nil && time.Now().After(s.expires) {
+				delete(w.sessions, c.Value)
+				s = nil
+			}
+			w.mu.Unlock()
+		}
+		if s == nil {
+			if r.Method == http.MethodGet {
+				http.Redirect(rw, r, "/login", http.StatusSeeOther)
+			} else {
+				http.Error(rw, "not logged in", http.StatusUnauthorized)
+			}
+			return
+		}
+		if r.Method == http.MethodPost {
+			if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(s.csrf)) != 1 {
+				http.Error(rw, "form expired — reload the page and try again", http.StatusForbidden)
+				return
+			}
+		}
+		next(rw, r, s)
+	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	return host
+}
+
+func (w *webUI) loginPage(rw http.ResponseWriter, r *http.Request) {
+	w.render(rw, "login", nil, map[string]any{
+		"NoPassword": readPasswordHash(w.h.cfgPath) == "",
+		"Error":      r.URL.Query().Get("e"),
+	})
+}
+
+func (w *webUI) loginPost(rw http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	w.mu.Lock()
+	fails := w.fails[ip]
+	w.mu.Unlock()
+	if fails > 3 { // slow down guessing
+		time.Sleep(time.Duration(min(fails, 10)) * time.Second)
+	}
+	stored := readPasswordHash(w.h.cfgPath)
+	if stored == "" || !checkPassword(stored, r.FormValue("password")) {
+		w.mu.Lock()
+		w.fails[ip]++
+		w.mu.Unlock()
+		log.Printf("[web] failed login from %s", ip)
+		http.Redirect(rw, r, "/login?e=1", http.StatusSeeOther)
+		return
+	}
+	tok := randHex(32)
+	w.mu.Lock()
+	delete(w.fails, ip)
+	w.sessions[tok] = &session{csrf: randHex(16), expires: time.Now().Add(sessionTTL)}
+	w.mu.Unlock()
+	http.SetCookie(rw, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
+	w.h.events.add("", "Admin signed in from %s", ip)
+	http.Redirect(rw, r, "/", http.StatusSeeOther)
+}
+
+func (w *webUI) logout(rw http.ResponseWriter, r *http.Request, _ *session) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		w.mu.Lock()
+		delete(w.sessions, c.Value)
+		w.mu.Unlock()
+	}
+	http.SetCookie(rw, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
+	http.Redirect(rw, r, "/login", http.StatusSeeOther)
+}
+
+// --- views ---
+
+type epView struct {
+	Name, MAC, LastHeard string
+	IPs                  []string
+	Protocols            []string
+	Heard                bool
+}
+
+type siteView struct {
+	Name, AgentIP, Heartbeat, AgentVersion string
+	Online                                 bool
+	Out, In, Rejected                      uint64
+	Shared                                 []epView
+	NotShared                              []candReport
+}
+
+func (w *webUI) sites() []siteView {
+	var out []siteView
+	for _, s := range w.h.sites {
+		eps := s.endpoints()
+		s.mu.Lock()
+		v := siteView{Name: s.cfg.Name, AgentIP: s.addr.IP.String(), Online: s.online, AgentVersion: s.report.Version,
+			Out: s.discoveryOut.Load(), In: s.repliesIn.Load(), Rejected: s.rejected.Load(), Heartbeat: "never"}
+		if !s.lastHB.IsZero() {
+			v.Heartbeat = fmtAgo(int(time.Since(s.lastHB).Seconds()))
+		}
+		rep := map[string]epReport{}
+		for _, e := range s.report.Endpoints {
+			rep[e.MAC] = e
+		}
+		shared := map[string]bool{}
+		for _, e := range eps {
+			shared[e.MAC] = true
+			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never"}
+			if r, ok := rep[e.MAC]; ok {
+				ev.IPs = r.IPs
+				if r.LastSeenSec >= 0 {
+					ev.Heard, ev.LastHeard = true, fmtAgo(r.LastSeenSec)
+				}
+			}
+			v.Shared = append(v.Shared, ev)
+		}
+		for _, c := range s.report.NotShared {
+			if c.MAC == "" || !shared[c.MAC] {
+				v.NotShared = append(v.NotShared, c)
+			}
+		}
+		s.mu.Unlock()
+		sort.Slice(v.Shared, func(i, j int) bool { return strings.ToLower(v.Shared[i].Name) < strings.ToLower(v.Shared[j].Name) })
+		out = append(out, v)
+	}
+	return out
+}
+
+func (w *webUI) dashboard(rw http.ResponseWriter, r *http.Request, s *session) {
+	w.render(rw, "dashboard", s, map[string]any{
+		"Sites":     w.sites(),
+		"Cores":     w.h.cfg.CoreIPs,
+		"Uptime":    strings.TrimSuffix(fmtAgo(int(time.Since(w.h.started).Seconds())), " ago"),
+		"Delivered": w.h.delivered.Load(),
+		"Events":    w.h.events.recent(8),
+		"Msg":       r.URL.Query().Get("msg"),
+	})
+}
+
+func (w *webUI) activity(rw http.ResponseWriter, r *http.Request, s *session) {
+	w.render(rw, "activity", s, map[string]any{"Events": w.h.events.recent(300)})
+}
+
+func (w *webUI) settings(rw http.ResponseWriter, r *http.Request, s *session) {
+	var sites []map[string]string
+	for _, st := range w.h.sites {
+		sites = append(sites, map[string]string{"Name": st.cfg.Name, "Agent": st.cfg.Agent})
+	}
+	w.render(rw, "settings", s, map[string]any{
+		"Cores": w.h.cfg.CoreIPs, "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
+		"LanIP": w.h.lanIP.String(), "Tunnel": w.h.cfg.TunnelListen, "Sites": sites, "CfgPath": w.h.cfgPath,
+		"Msg": r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
+	})
+}
+
+func (w *webUI) passwordPost(rw http.ResponseWriter, r *http.Request, s *session) {
+	cur, nw, nw2 := r.FormValue("current"), r.FormValue("new"), r.FormValue("new2")
+	fail := func(m string) { http.Redirect(rw, r, "/settings?err="+url.QueryEscape(m), http.StatusSeeOther) }
+	if !checkPassword(readPasswordHash(w.h.cfgPath), cur) {
+		fail("Current password is wrong.")
+		return
+	}
+	if len(nw) < 8 {
+		fail("New password must be at least 8 characters.")
+		return
+	}
+	if nw != nw2 {
+		fail("The two new passwords don't match.")
+		return
+	}
+	hash, err := hashPassword(nw)
+	if err == nil {
+		w.h.cfgMu.Lock()
+		err = updateConfigFile(w.h.cfgPath, "admin_password_hash", hash)
+		w.h.cfgMu.Unlock()
+	}
+	if err != nil {
+		fail("Could not save: " + err.Error())
+		return
+	}
+	w.h.events.add("", "Admin password changed")
+	http.Redirect(rw, r, "/settings?msg="+url.QueryEscape("Password changed."), http.StatusSeeOther)
+}
+
+func (w *webUI) site(name string) *siteState {
+	for _, s := range w.h.sites {
+		if s.cfg.Name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// devicePage: edit a shared device (?site&mac), or add one (?site[&mac&kind&ip] prefilled from "seen").
+func (w *webUI) devicePage(rw http.ResponseWriter, r *http.Request, s *session) {
+	q := r.URL.Query()
+	st := w.site(q.Get("site"))
+	if st == nil {
+		http.Error(rw, "unknown site", http.StatusNotFound)
+		return
+	}
+	data := map[string]any{"Site": st.cfg.Name, "IP": q.Get("ip"), "Err": q.Get("err")}
+	mac := q.Get("mac")
+	if q.Get("edit") == "1" {
+		for _, e := range st.endpoints() {
+			if e.MAC == mac {
+				data["Edit"], data["OrigMAC"], data["Name"], data["MAC"], data["Protocols"] = true, e.MAC, e.Name, e.MAC, e.Protocols
+			}
+		}
+		if data["Edit"] == nil {
+			http.Error(rw, "device not found", http.StatusNotFound)
+			return
+		}
+	} else {
+		protos := []string{"raat"}
+		name := ""
+		if q.Get("kind") == "Sonos" {
+			protos, name = []string{"sonos"}, "Sonos "
+		}
+		data["MAC"], data["Protocols"], data["Name"] = mac, protos, name
+	}
+	var all []map[string]string
+	for _, p := range protocols {
+		all = append(all, map[string]string{"ID": p.Name, "Label": protoLabel(p.Name), "Help": protoHelp(p.Name)})
+	}
+	data["AllProtocols"] = all
+	w.render(rw, "device", s, data)
+}
+
+func protoHelp(p string) string {
+	switch p {
+	case "raat":
+		return "Roon Ready devices (e.g. Holo Red), Roon Bridge, and Roon apps on Macs/phones that need to find the Core."
+	case "sonos":
+		return "Native Sonos. Note: Roon may only accept Sonos on the Core's own network."
+	}
+	return ""
+}
+
+func (w *webUI) deviceSave(rw http.ResponseWriter, r *http.Request, _ *session) {
+	st := w.site(r.FormValue("site"))
+	if st == nil {
+		http.Error(rw, "unknown site", http.StatusNotFound)
+		return
+	}
+	orig := r.FormValue("orig_mac")
+	back := func(m string) {
+		v := url.Values{"site": {st.cfg.Name}, "mac": {r.FormValue("mac")}, "err": {m}}
+		if orig != "" {
+			v.Set("edit", "1")
+			v.Set("mac", orig)
+		}
+		http.Redirect(rw, r, "/device?"+v.Encode(), http.StatusSeeOther)
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" || len(name) > 60 {
+		back("Give the device a name (up to 60 characters).")
+		return
+	}
+	mac, err := normMAC(r.FormValue("mac"))
+	if err != nil {
+		back("That MAC address doesn't look right. Use the form aa:bb:cc:dd:ee:ff.")
+		return
+	}
+	var protos []string
+	for _, p := range r.Form["protocols"] {
+		if validProto(p) {
+			protos = append(protos, p)
+		}
+	}
+	if len(protos) == 0 {
+		back("Pick at least one protocol.")
+		return
+	}
+	ep := Endpoint{Name: name, MAC: mac, Protocols: protos}
+	verb := "shared"
+	err = w.h.editEndpoints(st, func(eps []Endpoint) ([]Endpoint, error) {
+		for _, e := range eps {
+			if e.MAC == mac && e.MAC != orig {
+				return nil, fmt.Errorf("%s is already shared at %s as %q.", mac, st.cfg.Name, e.Name)
+			}
+		}
+		if orig == "" {
+			return append(eps, ep), nil
+		}
+		for i, e := range eps {
+			if e.MAC == orig {
+				eps[i] = ep
+				verb = "updated"
+				return eps, nil
+			}
+		}
+		return nil, fmt.Errorf("device no longer exists (changed in another window?)")
+	})
+	if err != nil {
+		back(err.Error())
+		return
+	}
+	w.h.events.add(st.cfg.Name, "Admin %s %s (%s) at %s: %s", verb, name, mac, st.cfg.Name, protoList(protos))
+	http.Redirect(rw, r, "/?msg="+url.QueryEscape(fmt.Sprintf("%s %s at %s.", strings.ToUpper(verb[:1])+verb[1:], name, st.cfg.Name)), http.StatusSeeOther)
+}
+
+func (w *webUI) deviceDelete(rw http.ResponseWriter, r *http.Request, _ *session) {
+	st := w.site(r.FormValue("site"))
+	if st == nil {
+		http.Error(rw, "unknown site", http.StatusNotFound)
+		return
+	}
+	mac := r.FormValue("mac")
+	var name string
+	err := w.h.editEndpoints(st, func(eps []Endpoint) ([]Endpoint, error) {
+		for i, e := range eps {
+			if e.MAC == mac {
+				name = e.Name
+				return append(eps[:i], eps[i+1:]...), nil
+			}
+		}
+		return nil, fmt.Errorf("device not found")
+	})
+	if err != nil {
+		http.Redirect(rw, r, "/?msg="+url.QueryEscape("Not removed: "+err.Error()), http.StatusSeeOther)
+		return
+	}
+	w.h.events.add(st.cfg.Name, "Admin stopped sharing %s (%s) at %s", name, mac, st.cfg.Name)
+	http.Redirect(rw, r, "/?msg="+url.QueryEscape(fmt.Sprintf("Stopped sharing %s at %s.", name, st.cfg.Name)), http.StatusSeeOther)
+}
+
+func protoList(p []string) string {
+	var l []string
+	for _, x := range p {
+		l = append(l, protoLabel(x))
+	}
+	return strings.Join(l, ", ")
+}
+
+// editEndpoints applies fn to a site's allow-list, saves the config file, then applies it live
+// and pushes it to the agent. Nothing changes in memory if saving fails.
+func (h *Hub) editEndpoints(s *siteState, fn func([]Endpoint) ([]Endpoint, error)) error {
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+	next, err := fn(s.endpoints())
+	if err != nil {
+		return err
+	}
+	var sites []Site
+	for _, x := range h.sites {
+		site := x.cfg
+		if x == s {
+			site.Endpoints = next
+		} else {
+			site.Endpoints = x.endpoints()
+		}
+		if site.Endpoints == nil {
+			site.Endpoints = []Endpoint{}
+		}
+		sites = append(sites, site)
+	}
+	if err := updateConfigFile(h.cfgPath, "sites", sites); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cfg.Endpoints = next
+	s.mu.Unlock()
+	h.pushConfig(s)
+	log.Printf("[hub] site %s allow-list now %d endpoint(s) (saved)", s.cfg.Name, len(next))
+	return nil
+}
+
+func (w *webUI) render(rw http.ResponseWriter, page string, s *session, data map[string]any) {
+	if data == nil {
+		data = map[string]any{}
+	}
+	data["Page"] = page
+	data["Version"] = version
+	if s != nil {
+		data["CSRF"] = s.csrf
+		data["LoggedIn"] = true
+	}
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rw.Header().Set("Cache-Control", "no-store")
+	if err := w.tmpl[page].Execute(rw, data); err != nil {
+		log.Printf("[web] render %s: %v", page, err)
+	}
+}
+
+func fmtAgo(sec int) string {
+	switch {
+	case sec < 0:
+		return "never"
+	case sec < 60:
+		return fmt.Sprintf("%ds ago", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%dm ago", sec/60)
+	case sec < 86400:
+		return fmt.Sprintf("%dh %dm ago", sec/3600, sec%3600/60)
+	}
+	return fmt.Sprintf("%dd ago", sec/86400)
+}

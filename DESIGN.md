@@ -136,7 +136,7 @@ Auth: a single admin login. By default it listens only on LAN/VPN addresses.
 | Phase | Scope | Replaces |
 |---|---|---|
 | **P1** | Hub + agent data plane, **RAAT only**, allow-list in a config file (by MAC), HMAC tunnel | `roonflip` + RoonBroadcastRelay. Office and Cabin live at once. |
-| **P2** | Inventory + web UI (sites, devices, share switches, activity) | Hand-edited config |
+| **P2** ✅ v0.3.0 | Web admin in the hub (sites, shared devices, "seen, not shared" with one-click Share, add by MAC, edit/remove live without restart, activity feed, password). No agent changes needed. | Hand-edited config |
 | **P3** | AirPlay with per-record mDNS filtering; Sonos/SSDP | — |
 | **P4** | Packaging, docs, public release (GitHub, Roon community post) | — |
 

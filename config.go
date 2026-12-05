@@ -44,7 +44,9 @@ type Config struct {
 	CoreIPs      []string `json:"core_ips"`
 	CoreDelivery string   `json:"core_delivery"` // "unicast" (default) or "broadcast"
 	StatusListen string   `json:"status_listen"` // default 127.0.0.1:8099
+	WebListen    string   `json:"web_listen"`    // web admin, default :8080 ("off" disables)
 	Sites        []Site   `json:"sites"`
+	// admin_password_hash is read straight from the file at login (see passwd), not kept here.
 
 	// agent
 	Site string `json:"site"`
@@ -57,6 +59,10 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return LoadConfigBytes(b, path)
+}
+
+func LoadConfigBytes(b []byte, path string) (*Config, error) {
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -77,6 +83,9 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if c.StatusListen == "" {
 			c.StatusListen = "127.0.0.1:8099"
+		}
+		if c.WebListen == "" {
+			c.WebListen = ":8080"
 		}
 		if len(c.CoreIPs) == 0 {
 			return nil, fmt.Errorf("hub needs core_ips")

@@ -62,3 +62,13 @@ func TestDedup(t *testing.T) {
 		t.Fatal("dedup window")
 	}
 }
+
+func TestPassword(t *testing.T) {
+	h, err := hashPassword("correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !checkPassword(h, "correct horse") || checkPassword(h, "wrong") || checkPassword("garbage", "x") {
+		t.Fatal("password check wrong")
+	}
+}

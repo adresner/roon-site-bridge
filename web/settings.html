@@ -1,0 +1,27 @@
+{{define "title"}}Settings · Roon Site Bridge{{end}}
+{{define "content"}}
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<section class="card">
+  <h1>Settings</h1>
+  <dl class="kv">
+    <dt>Roon Core</dt><dd class="mono">{{join .Cores ", "}}</dd>
+    <dt>Delivery to Core</dt><dd>{{.Delivery}}</dd>
+    <dt>Hub</dt><dd class="mono">{{.LanIP}} ({{.Interface}}), tunnel {{.Tunnel}}</dd>
+    <dt>Config file</dt><dd class="mono">{{.CfgPath}}</dd>
+  </dl>
+  <h3>Sites</h3>
+  <ul>{{range .Sites}}<li><strong>{{.Name}}</strong> <span class="mono muted">{{.Agent}}</span></li>{{end}}</ul>
+  <p class="muted small">Adding a site or changing the Core is done in the config file for now (needs a new key and an agent install), followed by <code>systemctl restart roon-site-bridge</code>.</p>
+</section>
+<section class="card narrow">
+  <h2>Change admin password</h2>
+  <form method="post" action="/settings/password" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+    <label>New password <input type="password" name="new" autocomplete="new-password" minlength="8" required></label>
+    <label>New password again <input type="password" name="new2" autocomplete="new-password" minlength="8" required></label>
+    <button class="primary">Change password</button>
+  </form>
+</section>
+{{end}}

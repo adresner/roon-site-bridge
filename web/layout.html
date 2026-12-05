@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{block "title" .}}Roon Site Bridge{{end}}</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="/"><span class="dot"></span>Roon Site Bridge</a>
+    {{if .LoggedIn}}
+    <nav>
+      <a href="/" {{if eq .Page "dashboard"}}class="on"{{end}}>Sites</a>
+      <a href="/activity" {{if eq .Page "activity"}}class="on"{{end}}>Activity</a>
+      <a href="/settings" {{if eq .Page "settings"}}class="on"{{end}}>Settings</a>
+      <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">Sign out</button></form>
+    </nav>
+    {{end}}
+  </div>
+</header>
+<main class="wrap">
+{{template "content" .}}
+</main>
+<footer class="wrap foot">Roon Site Bridge {{.Version}} · MIT · not affiliated with Roon Labs</footer>
+</body>
+</html>

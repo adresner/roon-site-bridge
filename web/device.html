@@ -1,0 +1,37 @@
+{{define "title"}}{{if .Edit}}Edit{{else}}Share{{end}} device · Roon Site Bridge{{end}}
+{{define "content"}}
+<p><a href="/">← Sites</a></p>
+<section class="card narrow">
+  <h1>{{if .Edit}}Edit {{.Name}}{{else}}Share a device{{end}} <span class="muted">at {{.Site}}</span></h1>
+  {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+  {{if .IP}}<p class="muted small">Currently at {{.IP}}.</p>{{end}}
+  <form method="post" action="/device/save" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="site" value="{{.Site}}">
+    <input type="hidden" name="orig_mac" value="{{.OrigMAC}}">
+    <label>Name <input name="name" value="{{.Name}}" maxlength="60" required placeholder="e.g. Living Room Mac"></label>
+    <label>MAC address <input name="mac" value="{{.MAC}}" class="mono" required placeholder="aa:bb:cc:dd:ee:ff">
+      <span class="hint">The bridge follows the device by MAC, so DHCP address changes don't matter. iPhones: set Private Wi‑Fi Address to Fixed or Off for this network.</span></label>
+    <fieldset>
+      <legend>Protocols</legend>
+      {{$p := .Protocols}}
+      {{range .AllProtocols}}
+      <label class="check"><input type="checkbox" name="protocols" value="{{.ID}}" {{if has $p .ID}}checked{{end}}>
+        <span><strong>{{.Label}}</strong><br><span class="hint">{{.Help}}</span></span></label>
+      {{end}}
+    </fieldset>
+    <div class="row">
+      <button class="primary">{{if .Edit}}Save{{else}}Share with Core{{end}}</button>
+      <a class="btn" href="/">Cancel</a>
+    </div>
+  </form>
+  {{if .Edit}}
+  <form method="post" action="/device/delete" class="danger-zone" onsubmit="return confirm('Stop sharing {{.Name}}? The Core will stop seeing it once Roon notices.');">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="site" value="{{.Site}}">
+    <input type="hidden" name="mac" value="{{.OrigMAC}}">
+    <button class="danger">Stop sharing</button>
+  </form>
+  {{end}}
+</section>
+{{end}}
