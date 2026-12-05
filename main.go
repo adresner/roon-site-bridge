@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `roon-site-bridge %s

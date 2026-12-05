@@ -46,12 +46,17 @@ type protoDef struct {
 	// private socket and forwards only allowed devices' answers to the Core's source port.
 	// (Sonos ignores directly-addressed searches; mDNS answers a non-5353 port by unicast.)
 	GroupQuery bool
+	// AskFromPort: the agent re-asks the Core's question to the group from its shared
+	// listener (source port = protocol port), so devices answer with normal multicast
+	// announcements, which the listener forwards for allowed devices to the Core's
+	// protocol port. Roon reads AirPlay mDNS on 5353, not on its query port.
+	AskFromPort bool
 }
 
 var protocols = []protoDef{
 	{ID: ProtoRAAT, Name: "raat", Port: 9003, Group: net.IPv4(239, 255, 90, 90).To4()},                      // Roon Ready / SOOD
 	{ID: ProtoSSDP, Name: "sonos", Port: 1900, Group: net.IPv4(239, 255, 255, 250).To4(), GroupQuery: true}, // Sonos via SSDP
-	{ID: ProtoMDNS, Name: "airplay", Port: 5353, Group: net.IPv4(224, 0, 0, 251).To4(), GroupQuery: true},   // AirPlay via mDNS
+	{ID: ProtoMDNS, Name: "airplay", Port: 5353, Group: net.IPv4(224, 0, 0, 251).To4(), AskFromPort: true},  // AirPlay via mDNS
 }
 
 func protoByID(id byte) *protoDef {

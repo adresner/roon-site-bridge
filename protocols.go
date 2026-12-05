@@ -36,9 +36,8 @@ func fromCore(p *protoDef, pkt []byte) []byte {
 func passiveForward(p *protoDef, pkt []byte) bool {
 	switch p.ID {
 	case ProtoMDNS:
-		// AirPlay is query/answer only: the Core asks every ~30 s and gets the answers
-		// through the agent's per-query socket.
-		return false
+		// Responses (answers and announcements) only, never the device's own questions.
+		return len(pkt) >= 12 && pkt[2]&0x80 != 0
 	}
 	return true
 }

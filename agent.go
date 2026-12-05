@@ -93,6 +93,11 @@ func NewAgent(cfg *Config) (*Agent, error) {
 		if err := joinGroup(c, p.Group, a.lanIP); err != nil {
 			return nil, fmt.Errorf("%s join %s: %w", p.Name, p.Group, err)
 		}
+		if p.AskFromPort {
+			if err := multicastOut(c, a.lanIP); err != nil {
+				return nil, fmt.Errorf("%s multicast out: %w", p.Name, err)
+			}
+		}
 		a.ls[p.ID] = c
 	}
 	return a, nil
@@ -206,6 +211,17 @@ func (a *Agent) deliverToEndpoints(m *Msg) {
 		return
 	}
 	out := a.ls[p.ID]
+	if p.AskFromPort {
+		// Ask this LAN's group from the shared listener; allowed devices' multicast answers
+		// come back through listenLoop. A question advertises nothing.
+		if _, err := out.WriteToUDP(m.Payload, &net.UDPAddr{IP: p.Group, Port: p.Port}); err == nil {
+			a.toEP.Add(1)
+		}
+		if a.cfg.Debug {
+			a.logf("%s core %s:%d -> group %s from :%d (%d bytes)", p.Name, m.SrcIP, m.SrcPort, p.Group, p.Port, len(m.Payload))
+		}
+		return
+	}
 	if p.GroupQuery {
 		// Sonos (firmware 98.x) ignores an M-SEARCH sent to its own address and answers only
 		// one sent to the group; mDNS devices answer a question from a non-5353 port by unicast
