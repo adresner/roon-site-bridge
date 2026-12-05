@@ -62,6 +62,8 @@ func protoLabel(p string) string {
 		return "Roon Ready"
 	case "sonos":
 		return "Sonos"
+	case "airplay":
+		return "AirPlay"
 	}
 	return p
 }

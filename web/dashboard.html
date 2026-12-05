@@ -44,11 +44,11 @@
     <tbody>
     {{range .NotShared}}
     <tr>
-      <td data-l="Kind"><span class="tag {{if eq .Kind "Sonos"}}sonos{{else}}raat{{end}}">{{.Kind}}</span></td>
+      <td data-l="Kind"><span class="tag {{.Proto}}">{{.Kind}}</span>{{if .Names}}<br><strong>{{join .Names ", "}}</strong>{{end}}</td>
       <td data-l="MAC" class="mono">{{if .MAC}}{{.MAC}}{{else}}<span class="muted">unknown yet</span>{{end}}</td>
       <td data-l="Address" class="mono">{{.IP}}</td>
       <td data-l="Seen">{{.Packets}} pkts, {{ago .AgoSec}}</td>
-      <td class="right">{{if .MAC}}<a class="btn primary" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;kind={{.Kind}}&amp;ip={{.IP}}">Share…</a>{{end}}</td>
+      <td class="right">{{if .MAC}}<a class="btn primary" href="/device?site={{$site}}&amp;mac={{.MAC}}&amp;kind={{.Kind}}&amp;ip={{.IP}}{{if .Names}}&amp;name={{index .Names 0}}{{end}}">Share…</a>{{end}}</td>
     </tr>
     {{end}}
     </tbody>

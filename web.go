@@ -243,9 +243,11 @@ func (w *webUI) sites() []siteView {
 		for _, e := range s.report.Endpoints {
 			rep[e.MAC] = e
 		}
-		shared := map[string]bool{}
+		shared := map[string]bool{} // "mac/proto" already shared
 		for _, e := range eps {
-			shared[e.MAC] = true
+			for _, p := range e.Protocols {
+				shared[e.MAC+"/"+p] = true
+			}
 			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never"}
 			if r, ok := rep[e.MAC]; ok {
 				ev.IPs = r.IPs
@@ -256,10 +258,14 @@ func (w *webUI) sites() []siteView {
 			v.Shared = append(v.Shared, ev)
 		}
 		for _, c := range s.report.NotShared {
-			if c.MAC == "" || !shared[c.MAC] {
+			if c.Proto == "" {
+				c.Proto = kindProto(c.Kind)
+			}
+			if c.MAC == "" || !shared[c.MAC+"/"+c.Proto] {
 				v.NotShared = append(v.NotShared, c)
 			}
 		}
+		sort.SliceStable(v.NotShared, func(i, j int) bool { return v.NotShared[i].Kind < v.NotShared[j].Kind })
 		s.mu.Unlock()
 		sort.Slice(v.Shared, func(i, j int) bool { return strings.ToLower(v.Shared[i].Name) < strings.ToLower(v.Shared[j].Name) })
 		out = append(out, v)
@@ -353,12 +359,15 @@ func (w *webUI) devicePage(rw http.ResponseWriter, r *http.Request, s *session) 
 			return
 		}
 	} else {
-		protos := []string{"raat"}
-		name := ""
-		if q.Get("kind") == "Sonos" {
-			protos, name = []string{"sonos"}, "Sonos "
+		name := q.Get("name")
+		data["MAC"], data["Protocols"], data["Name"] = mac, []string{kindProto(q.Get("kind"))}, name
+		// Adding a protocol to a device that's already shared: edit that entry instead.
+		for _, e := range st.endpoints() {
+			if e.MAC != "" && e.MAC == mac {
+				data["Edit"], data["OrigMAC"], data["Name"] = true, e.MAC, e.Name
+				data["Protocols"] = append(append([]string(nil), e.Protocols...), kindProto(q.Get("kind")))
+			}
 		}
-		data["MAC"], data["Protocols"], data["Name"] = mac, protos, name
 	}
 	var all []map[string]string
 	for _, p := range protocols {
@@ -373,7 +382,9 @@ func protoHelp(p string) string {
 	case "raat":
 		return "Roon Ready devices (e.g. Holo Red), Roon Bridge, and Roon apps on Macs/phones that need to find the Core."
 	case "sonos":
-		return "Native Sonos. Note: Roon may only accept Sonos on the Core's own network."
+		return "Native Sonos. Note: Roon appears to accept native Sonos only on the Core's own network; use AirPlay for Sonos at other sites."
+	case "airplay":
+		return "AirPlay speakers (incl. Sonos via AirPlay). For a Sonos stereo pair, share the speaker that announces AirPlay."
 	}
 	return ""
 }

@@ -140,7 +140,7 @@ func buildIPv4UDP(src net.IP, sport uint16, dst net.IP, dport uint16, payload []
 	b[0] = 0x45
 	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)))
 	binary.BigEndian.PutUint16(b[4:6], uint16(rand.Uint32()))
-	b[8] = 64 // TTL
+	b[8] = 255 // TTL: what mDNS receivers expect for link-local traffic; harmless for the others
 	b[9] = syscall.IPPROTO_UDP
 	copy(b[12:16], s4)
 	copy(b[16:20], d4)

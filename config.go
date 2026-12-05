@@ -14,7 +14,7 @@ import (
 type Endpoint struct {
 	Name      string   `json:"name"`
 	MAC       string   `json:"mac"`
-	Protocols []string `json:"protocols"` // "raat" (Roon Ready, Roon apps), "sonos"
+	Protocols []string `json:"protocols"` // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
 }
 
 func (e Endpoint) Has(proto string) bool {
@@ -111,7 +111,7 @@ func LoadConfigBytes(b []byte, path string) (*Config, error) {
 				s.Endpoints[j].MAC = m
 				for _, p := range s.Endpoints[j].Protocols {
 					if !validProto(p) {
-						return nil, fmt.Errorf("site %s endpoint %s: unknown protocol %q (use raat or sonos)", s.Name, s.Endpoints[j].Name, p)
+						return nil, fmt.Errorf("site %s endpoint %s: unknown protocol %q (use raat, sonos or airplay)", s.Name, s.Endpoints[j].Name, p)
 					}
 				}
 			}

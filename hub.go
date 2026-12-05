@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -125,9 +124,8 @@ func (h *Hub) captureLoop(p *protoDef) {
 		if !h.coreOK[ip.String()] {
 			continue
 		}
-		pkt := buf[:n]
-		// For SSDP only the Core's searches matter; its own NOTIFY adverts stay home.
-		if p.ID == ProtoSSDP && !bytes.HasPrefix(pkt, []byte("M-SEARCH")) {
+		pkt := fromCore(p, buf[:n])
+		if pkt == nil {
 			continue
 		}
 		if h.dd.dup(ip, uint16(src.Port), pkt) {
@@ -146,7 +144,7 @@ func (h *Hub) captureLoop(p *protoDef) {
 				s.discoveryOut.Add(1)
 			}
 			if h.cfg.Debug {
-				log.Printf("[hub] %s core %s:%d -> site %s (%d bytes)", p.Name, ip, src.Port, s.cfg.Name, n)
+				log.Printf("[hub] %s core %s:%d -> site %s (%d bytes)", p.Name, ip, src.Port, s.cfg.Name, len(pkt))
 			}
 		}
 	}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -23,14 +22,16 @@ type epState struct {
 // Reported to the hub so the user can pick devices to add.
 type candidate struct {
 	IP, MAC, Proto, Hint string
+	Names                []string // names the device announced (AirPlay)
 	Count                int
 	Last                 time.Time
 	poked                bool
 }
 
-// ssdpSession relays one Core M-SEARCH: queries go out from a private socket and
-// the answers are sent back to the Core's own source port.
-type ssdpSession struct {
+// querySession relays one Core query (Sonos M-SEARCH, mDNS question): it goes out to the
+// LAN group from a private socket, and allowed devices' answers go back to the Core's port.
+type querySession struct {
+	p        *protoDef
 	conn     *net.UDPConn
 	coreIP   net.IP
 	corePort uint16
@@ -53,7 +54,7 @@ type Agent struct {
 	byIP      map[string]*epState
 	macByIP   map[string]string
 	cands     map[string]*candidate // by IP
-	sessions  map[string]*ssdpSession
+	sessions  map[string]*querySession
 	gotConfig bool
 	lastHubRx time.Time
 	lastARP   time.Time
@@ -67,7 +68,7 @@ type Agent struct {
 
 func NewAgent(cfg *Config) (*Agent, error) {
 	a := &Agent{cfg: cfg, eps: map[string]*epState{}, byIP: map[string]*epState{}, macByIP: map[string]string{},
-		cands: map[string]*candidate{}, sessions: map[string]*ssdpSession{}, ls: map[byte]*net.UDPConn{},
+		cands: map[string]*candidate{}, sessions: map[string]*querySession{}, ls: map[byte]*net.UDPConn{},
 		dd: newDedup(250 * time.Millisecond), started: time.Now()}
 	a.key, _ = parseKey(cfg.Key)
 	var err error
@@ -128,6 +129,9 @@ func (a *Agent) listenLoop(p *protoDef) {
 		ep := a.lookupIP(ip)
 		if ep == nil || !ep.Has(p.Name) {
 			a.noteCandidate(p, ip, buf[:n])
+			continue
+		}
+		if !passiveForward(p, buf[:n]) {
 			continue
 		}
 		if a.dd.dup(ip, uint16(src.Port), buf[:n]) {
@@ -202,14 +206,15 @@ func (a *Agent) deliverToEndpoints(m *Msg) {
 		return
 	}
 	out := a.ls[p.ID]
-	if p.ID == ProtoSSDP {
+	if p.GroupQuery {
 		// Sonos (firmware 98.x) ignores an M-SEARCH sent to its own address and answers only
-		// one sent to the SSDP group. So ask the group from a private socket, and forward only
-		// answers from allowed speakers (readSession filters). A search advertises nothing, so
-		// no Core-site device becomes visible on this LAN.
-		s, err := a.session(m.SrcIP, m.SrcPort)
+		// one sent to the group; mDNS devices answer a question from a non-5353 port by unicast
+		// to that port. So ask the group from a private socket, and forward only answers from
+		// allowed devices (readSession filters). A question advertises nothing, so no
+		// Core-site device becomes visible on this LAN.
+		s, err := a.session(p, m.SrcIP, m.SrcPort)
 		if err != nil {
-			a.logf("ssdp session: %v", err)
+			a.logf("%s session: %v", p.Name, err)
 			return
 		}
 		if _, err := s.conn.WriteToUDP(m.Payload, &net.UDPAddr{IP: p.Group, Port: p.Port}); err == nil {
@@ -230,8 +235,8 @@ func (a *Agent) deliverToEndpoints(m *Msg) {
 	}
 }
 
-func (a *Agent) session(coreIP net.IP, corePort uint16) (*ssdpSession, error) {
-	key := fmt.Sprintf("%s:%d", coreIP, corePort)
+func (a *Agent) session(p *protoDef, coreIP net.IP, corePort uint16) (*querySession, error) {
+	key := fmt.Sprintf("%s/%s:%d", p.Name, coreIP, corePort)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if s, ok := a.sessions[key]; ok {
@@ -246,14 +251,14 @@ func (a *Agent) session(coreIP net.IP, corePort uint16) (*ssdpSession, error) {
 		c.Close()
 		return nil, err
 	}
-	s := &ssdpSession{conn: c, coreIP: coreIP, corePort: corePort, expires: time.Now().Add(15 * time.Second)}
+	s := &querySession{p: p, conn: c, coreIP: coreIP, corePort: corePort, expires: time.Now().Add(15 * time.Second)}
 	a.sessions[key] = s
 	go a.readSession(key, s)
 	return s, nil
 }
 
-func (a *Agent) readSession(key string, s *ssdpSession) {
-	p := protoByID(ProtoSSDP)
+func (a *Agent) readSession(key string, s *querySession) {
+	p := s.p
 	buf := make([]byte, 65535)
 	for {
 		s.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -279,14 +284,11 @@ func (a *Agent) readSession(key string, s *ssdpSession) {
 }
 
 func (a *Agent) noteCandidate(p *protoDef, ip net.IP, pkt []byte) {
-	hint := "Roon"
-	if p.ID == ProtoSSDP {
-		if !bytes.Contains(bytes.ToLower(pkt), []byte("sonos")) {
-			return // only Sonos is interesting among SSDP devices
-		}
-		hint = "Sonos"
+	hint, names, ok := candidateInfo(p, pkt)
+	if !ok {
+		return
 	}
-	k := ip.String()
+	k := ip.String() + "/" + p.Name
 	a.mu.Lock()
 	c, ok := a.cands[k]
 	if !ok {
@@ -294,13 +296,18 @@ func (a *Agent) noteCandidate(p *protoDef, ip net.IP, pkt []byte) {
 			a.mu.Unlock()
 			return
 		}
-		c = &candidate{IP: k, Proto: p.Name, Hint: hint}
+		c = &candidate{IP: ip.String(), Proto: p.Name, Hint: hint}
 		a.cands[k] = c
 	}
 	c.Count++
 	c.Last = time.Now()
+	for _, n := range names {
+		if len(c.Names) < 4 && !containsStr(c.Names, n) {
+			c.Names = append(c.Names, n)
+		}
+	}
 	if c.MAC == "" {
-		c.MAC = a.macByIP[k]
+		c.MAC = a.macByIP[c.IP]
 	}
 	poke := c.MAC == "" && !c.poked
 	c.poked = c.poked || poke
@@ -472,11 +479,13 @@ type epReport struct {
 }
 
 type candReport struct {
-	IP      string `json:"ip"`
-	MAC     string `json:"mac,omitempty"`
-	Kind    string `json:"kind"`
-	Packets int    `json:"packets"`
-	AgoSec  int    `json:"last_seen_sec"`
+	IP      string   `json:"ip"`
+	MAC     string   `json:"mac,omitempty"`
+	Kind    string   `json:"kind"`
+	Proto   string   `json:"proto,omitempty"`
+	Names   []string `json:"names,omitempty"`
+	Packets int      `json:"packets"`
+	AgoSec  int      `json:"last_seen_sec"`
 }
 
 func (a *Agent) report() map[string]any {
@@ -500,10 +509,10 @@ func (a *Agent) report() map[string]any {
 	sort.Slice(cands, func(i, j int) bool { return cands[i].Last.After(cands[j].Last) })
 	var cr []candReport
 	for i, c := range cands {
-		if i == 12 {
+		if i == 30 {
 			break
 		}
-		cr = append(cr, candReport{IP: c.IP, MAC: c.MAC, Kind: c.Hint, Packets: c.Count, AgoSec: int(time.Since(c.Last).Seconds())})
+		cr = append(cr, candReport{IP: c.IP, MAC: c.MAC, Kind: c.Hint, Proto: c.Proto, Names: c.Names, Packets: c.Count, AgoSec: int(time.Since(c.Last).Seconds())})
 	}
 	a.mu.Unlock()
 	sort.Slice(eps, func(i, j int) bool { return eps[i].Name < eps[j].Name })
@@ -527,4 +536,13 @@ func (a *Agent) sendHeartbeat() {
 	if since := time.Since(last); time.Since(a.started) > 30*time.Second && since > 30*time.Second && since < 41*time.Second {
 		a.logf("no reply from hub %s for 30s (check hub, VPN, keys, clocks)", a.hub)
 	}
+}
+
+func containsStr(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

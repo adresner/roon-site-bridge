@@ -14,7 +14,7 @@ import (
 //	[0:4]   magic "RSB1"
 //	[4]     message type
 //	[5:13]  send time, unix nanoseconds (big endian)
-//	[13]    protocol (1 = RAAT/SOOD)
+//	[13]    protocol (1 = RAAT/SOOD, 2 = SSDP/Sonos, 3 = mDNS/AirPlay)
 //	[14:18] original source IPv4
 //	[18:20] original source port
 //	[20:22] original destination port
@@ -33,6 +33,7 @@ const (
 
 	ProtoRAAT = 1
 	ProtoSSDP = 2
+	ProtoMDNS = 3
 )
 
 // protoDef describes a discovery protocol the bridge can carry.
@@ -41,11 +42,16 @@ type protoDef struct {
 	Name  string // name used in config "protocols"
 	Port  int
 	Group net.IP // multicast group the discovery traffic uses
+	// GroupQuery: the agent re-asks the Core's question to the group on its LAN from a
+	// private socket and forwards only allowed devices' answers to the Core's source port.
+	// (Sonos ignores directly-addressed searches; mDNS answers a non-5353 port by unicast.)
+	GroupQuery bool
 }
 
 var protocols = []protoDef{
-	{ID: ProtoRAAT, Name: "raat", Port: 9003, Group: net.IPv4(239, 255, 90, 90).To4()},    // Roon Ready / SOOD
-	{ID: ProtoSSDP, Name: "sonos", Port: 1900, Group: net.IPv4(239, 255, 255, 250).To4()}, // Sonos via SSDP
+	{ID: ProtoRAAT, Name: "raat", Port: 9003, Group: net.IPv4(239, 255, 90, 90).To4()},                      // Roon Ready / SOOD
+	{ID: ProtoSSDP, Name: "sonos", Port: 1900, Group: net.IPv4(239, 255, 255, 250).To4(), GroupQuery: true}, // Sonos via SSDP
+	{ID: ProtoMDNS, Name: "airplay", Port: 5353, Group: net.IPv4(224, 0, 0, 251).To4(), GroupQuery: true},   // AirPlay via mDNS
 }
 
 func protoByID(id byte) *protoDef {

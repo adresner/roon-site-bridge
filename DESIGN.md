@@ -100,7 +100,7 @@ reset controllers. Keep it as an option.)
 | Protocol | Roon use | Core → endpoint | Endpoint → Core | Notes |
 |---|---|---|---|---|
 | **RAAT / SOOD** (UDP 9003, 239.255.90.90) | Roon Ready devices, Roon Bridge, controllers | Query unicast to the device from the agent | Reply → agent → hub → Core (spoofed source) | **Proven.** |
-| **AirPlay** (mDNS 5353, 224.0.0.251) | AirPlay zones | mDNS query unicast to the device from an ephemeral port (legacy-unicast → device replies unicast) | Reply/announcement → hub → Core only | Phase 2: parse DNS records and forward only the allowed device's records. |
+| **AirPlay** (mDNS 5353, 224.0.0.251) | AirPlay zones (incl. Sonos at other sites) | The Core asks every ~30 s from an ephemeral port. The hub strips known answers and forwards the question only. The agent re-asks the LAN group from a private port, so devices answer it by unicast (legacy unicast) | Allowed devices' answers → hub → Core's query port (spoofed source) | **Implemented in v0.4.0.** Unsolicited announcements are not forwarded. The agent lists AirPlay devices by name in "seen, not shared". A Sonos stereo pair announces AirPlay from one speaker only. Watch out for a router's mDNS reflector (e.g. UniFi at .1), which answers for devices on other VLANs: never share the router. |
 | **Sonos** (SSDP 1900, 239.255.255.250) | Native Roon Sonos integration (better control than AirPlay) | M-SEARCH unicast to the Sonos device | Unicast reply → hub → Core | Control (port 1400) and Sonos fetching audio from the Core are routed TCP and need no help. **Implemented in v0.2.0.** Each Core M-SEARCH gets its own agent socket, so replies go back to the Core's source port. **v0.2.1:** Sonos firmware 98.x ignores an M-SEARCH sent to its own address and answers only one sent to the SSDP group, so the agent re-asks the group (TTL 1) and forwards only answers from allowed speakers. A search advertises nothing, so this does not over-share. Seen in Cabin: the Arc answers unicast M-SEARCH, while the Fives only send NOTIFY announcements, which are also forwarded. Bonded speakers (e.g. a Sub) can share their main speaker's MAC, so an endpoint can resolve to several IPs. |
 | Squeezebox (3483) | Squeezelite endpoints | — | — | Later / on request. |
 
@@ -137,7 +137,7 @@ Auth: a single admin login. By default it listens only on LAN/VPN addresses.
 |---|---|---|
 | **P1** | Hub + agent data plane, **RAAT only**, allow-list in a config file (by MAC), HMAC tunnel | `roonflip` + RoonBroadcastRelay. Office and Cabin live at once. |
 | **P2** ✅ v0.3.0 | Web admin in the hub (sites, shared devices, "seen, not shared" with one-click Share, add by MAC, edit/remove live without restart, activity feed, password). No agent changes needed. | Hand-edited config |
-| **P3** | AirPlay with per-record mDNS filtering; Sonos/SSDP | — |
+| **P3** ✅ | Sonos/SSDP (v0.2), AirPlay/mDNS (v0.4.0) | — |
 | **P4** | Packaging, docs, public release (GitHub, Roon community post) | — |
 
 Rollout: run P1 at **Office first** (the existing relay config is the fallback), then Cabin,

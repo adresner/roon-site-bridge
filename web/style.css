@@ -3,12 +3,13 @@
   --accent: #2f6fde; --accent-fg: #fff; --good: #12805c; --good-bg: #e3f5ec;
   --bad: #b42318; --bad-bg: #fde8e7; --warn-bg: #fff4dc; --tag: #eef1f5;
   --raat: #e8efff; --raat-fg: #1f4fae; --sonos: #f1ecff; --sonos-fg: #5b3cc4;
+  --airplay: #e6f6f1; --airplay-fg: #0f7058;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0f1216; --card: #171b21; --fg: #e6e9ee; --muted: #98a2b3; --line: #2a3039;
     --accent: #5b8ff0; --good: #4ccf98; --good-bg: #133326; --bad: #ff8a80; --bad-bg: #3a1716;
-    --warn-bg: #3a2e10; --tag: #232a33; --raat: #1c2b4a; --raat-fg: #a9c3ff; --sonos: #2a2147; --sonos-fg: #c9b8ff;
+    --warn-bg: #3a2e10; --tag: #232a33; --raat: #1c2b4a; --raat-fg: #a9c3ff; --sonos: #2a2147; --sonos-fg: #c9b8ff; --airplay: #12332b; --airplay-fg: #8be3c8;
   }
 }
 * { box-sizing: border-box; }
@@ -50,6 +51,7 @@ main { padding: 20px 16px 8px; }
 .tag { display: inline-block; font-size: .75rem; font-weight: 600; padding: 1px 8px; border-radius: 6px; background: var(--tag); white-space: nowrap; }
 .tag.raat { background: var(--raat); color: var(--raat-fg); }
 .tag.sonos { background: var(--sonos); color: var(--sonos-fg); }
+.tag.airplay { background: var(--airplay); color: var(--airplay-fg); }
 .table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th { text-align: left; font-size: .78rem; font-weight: 600; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
