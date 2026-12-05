@@ -56,6 +56,11 @@ Open **http://HUB-IP:8080** and sign in with the printed password. Change it und
    service. Run the same command again later to update the agent.
 3. The site turns **online** on the Overview page within about 10 seconds.
 
+**Updates:** update the hub, and each agent updates itself within a few minutes. It downloads the
+new version from the hub in the background (compressed), checks its SHA-256 and that it runs,
+keeps the old one as `roon-site-bridge.prev`, and restarts. You can turn this off under
+**Settings → Agents update themselves**, and re-run the install command by hand instead.
+
 ## Share devices
 
 On **Overview**, each site lists:
@@ -129,7 +134,9 @@ Roon Ready devices and connected apps are quiet once connected. Zero traffic is 
 ## Rollback and uninstall
 
 Each update keeps the previous binary as `roon-site-bridge.prev`, and every config change keeps a copy
-in `config-backups/`. To uninstall: `systemctl disable --now roon-site-bridge` and remove `/opt/roon-site-bridge`.
+in `config-backups/`. Stand-in forwarding is kept while the hub restarts, so updates don't interrupt
+AirPlay. To uninstall the hub: `systemctl disable --now roon-site-bridge`, then
+`roon-site-bridge standin-clear`, then remove `/opt/roon-site-bridge`. On an agent, the first step is enough.
 
 ## License
 

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -31,6 +33,42 @@ type standInMgr struct {
 }
 
 func newStandInMgr(h *Hub) *standInMgr { return &standInMgr{h: h, maps: map[string]string{}} }
+
+// State is saved so a hub restart or update picks up where it left off: forwarding stays in
+// the kernel while the hub is down, and is re-checked (not torn down) when it starts.
+func (m *standInMgr) statePath() string {
+	return filepath.Join(filepath.Dir(m.h.cfgPath), "standin-state.json")
+}
+
+func (m *standInMgr) saveLocked() {
+	if b, err := json.MarshalIndent(m.maps, "", "  "); err == nil {
+		os.WriteFile(m.statePath(), append(b, '\n'), 0o600)
+	}
+}
+
+// restore re-applies the saved mappings that are still wanted (stand-in in the configured range
+// and assigned to an active AirPlay device), and removes the rest.
+func (m *standInMgr) restore(active map[string]bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	saved := map[string]string{}
+	if b, err := os.ReadFile(m.statePath()); err == nil {
+		json.Unmarshal(b, &saved)
+	}
+	for s, d := range saved {
+		if active[s] {
+			m.maps[s] = d
+		}
+	}
+	if err := m.applyLocked(); err != nil {
+		log.Printf("[standin] restore: %v", err)
+		return
+	}
+	m.saveLocked()
+	if len(m.maps) > 0 {
+		log.Printf("[standin] restored %d stand-in(s) from the last run", len(m.maps))
+	}
+}
 
 // parseRange parses "10.1.0.240-10.1.0.249" into the list of addresses.
 func parseRange(s string) ([]net.IP, error) {
@@ -100,6 +138,7 @@ func (m *standInMgr) learn(standIn, devIP string) {
 		log.Printf("[standin] apply: %v", err)
 		return
 	}
+	m.saveLocked()
 	log.Printf("[standin] %s -> %s", standIn, devIP)
 	m.h.events.add("", "Stand-in %s now forwards to %s", standIn, devIP)
 }
@@ -120,6 +159,7 @@ func (m *standInMgr) sync(active map[string]bool) {
 		if err := m.applyLocked(); err != nil {
 			log.Printf("[standin] apply: %v", err)
 		}
+		m.saveLocked()
 	}
 }
 
@@ -221,12 +261,19 @@ func (m *standInMgr) applyLocked() error {
 	return nil
 }
 
-// cleanup removes every stand-in address and the NAT table (hub shutdown).
+// cleanup removes every stand-in address and the NAT table (stand-ins turned off, or
+// `roon-site-bridge standin-clear` before uninstalling).
 func (m *standInMgr) cleanup() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.maps = map[string]string{}
-	if m.h.cfg.StandInRange != "" {
-		m.applyLocked()
+	saved := map[string]string{}
+	if b, err := os.ReadFile(m.statePath()); err == nil {
+		json.Unmarshal(b, &saved)
 	}
+	for s := range saved { // addresses from a run with another range, too
+		run("ip", "addr", "del", s+"/32", "dev", m.h.cfg.Interface)
+	}
+	m.maps = map[string]string{}
+	m.applyLocked()
+	os.Remove(m.statePath())
 }

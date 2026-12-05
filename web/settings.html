@@ -32,6 +32,10 @@
       <span class="hint">Spare addresses on the hub's network ({{.LanNet}}), outside your DHCP range. Each remote AirPlay device gets one:
         Roon sends audio to it, and the hub forwards that to the device. Without this, remote AirPlay devices show up in Roon but play silence.</span></label>
 
+    <label class="check"><input type="checkbox" name="auto_update" {{if .AutoUpdate}}checked{{end}}>
+      <span><strong>Agents update themselves</strong><br><span class="hint">When this hub is newer, each agent downloads the new version from it in the background,
+        checks it, swaps it in and restarts (a few seconds without discovery at that site). The previous version is kept as .prev.</span></span></label>
+
     <details class="advanced"><summary>Advanced</summary>
       <div class="stack">
         <label>Delivery to the Core

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var version = "0.8.1"
+var version = "0.9.1"
 
 var hub *Hub
 
@@ -32,6 +32,7 @@ usage:
   roon-site-bridge init [-config FILE]
                                       first-time hub setup: detects the network and the
                                       Roon Core, writes the config, prints a password
+  roon-site-bridge standin-clear      remove stand-in addresses + NAT rules (before uninstalling)
   roon-site-bridge genkey             print a new random site key
   roon-site-bridge status [ADDR]      show hub status (default 127.0.0.1:8099)
   roon-site-bridge passwd [-config FILE] [-random]
@@ -62,6 +63,8 @@ func main() {
 			os.Exit(passwd(os.Args[2:]))
 		case "init":
 			os.Exit(initHub(os.Args[2:]))
+		case "standin-clear":
+			os.Exit(standinClear(os.Args[2:]))
 		case "help", "-h", "--help":
 			usage()
 			return
@@ -95,9 +98,8 @@ func main() {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 	log.Printf("stopping")
-	if hub != nil {
-		hub.si.cleanup() // remove stand-in addresses and NAT rules
-	}
+	// Stand-in forwarding is left in place on purpose: the next start re-checks it, so a hub
+	// restart or update doesn't interrupt AirPlay. `standin-clear` removes it.
 }
 
 func printStatus(addr string) int {
@@ -262,4 +264,25 @@ func defaultRouteIface() string {
 		}
 	}
 	return "eth0"
+}
+
+// standinClear removes the hub's stand-in addresses and NAT rules (stop the service first).
+func standinClear(args []string) int {
+	fs := flag.NewFlagSet("standin-clear", flag.ExitOnError)
+	path := fs.String("config", "/opt/roon-site-bridge/config.json", "hub config file")
+	fs.Parse(args)
+	cfg, err := LoadConfig(*path)
+	if err != nil || cfg.Role != "hub" {
+		fmt.Fprintln(os.Stderr, "standin-clear: needs the hub config:", err)
+		return 1
+	}
+	h := &Hub{cfg: cfg, cfgPath: *path}
+	if h.lanIP, h.lanNet, err = ifaceIPv4(cfg.Interface); err != nil {
+		fmt.Fprintln(os.Stderr, "standin-clear:", err)
+		return 1
+	}
+	h.si = newStandInMgr(h)
+	h.si.cleanup()
+	fmt.Fprintln(os.Stderr, "stand-in addresses and NAT rules removed")
+	return 0
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"runtime"
 	"strings"
@@ -93,7 +93,7 @@ func (w *webUI) settingsSave(rw http.ResponseWriter, r *http.Request, _ *session
 	fields := map[string]any{
 		"core_ips": cores, "interface": iface, "core_delivery": delivery,
 		"debug": r.FormValue("debug") == "on", "web_listen": web, "hub_address": nilIfEmpty(hubAddr),
-		"standin_range": nilIfEmpty(standin),
+		"standin_range": nilIfEmpty(standin), "agent_auto_update": r.FormValue("auto_update") == "on",
 	}
 	w.h.cfgMu.Lock()
 	err := updateConfigFields(w.h.cfgPath, fields)
@@ -154,9 +154,9 @@ func (h *Hub) installCommandWget(s *siteState) string {
 }
 
 type siteRow struct {
-	Name, Agent, Status, Version, LanNet, Clock, Install, InstallWget string
-	Online, Never, Outdated                                           bool
-	Devices                                                           int
+	Name, Agent, Status, Version, LanNet, Clock, Install, InstallWget, Update string
+	Online, Never, Outdated                                                   bool
+	Devices                                                                   int
 }
 
 func (w *webUI) sitesPage(rw http.ResponseWriter, r *http.Request, s *session) {
@@ -172,6 +172,9 @@ func (w *webUI) sitesPage(rw http.ResponseWriter, r *http.Request, s *session) {
 		st.mu.Unlock()
 		row.Install, row.InstallWget = w.h.installCommand(st), w.h.installCommandWget(st)
 		row.Outdated = row.Version != "" && versionLess(row.Version, minAgentVersion)
+		st.mu.Lock()
+		row.Update = st.report.Update
+		st.mu.Unlock()
 		rows = append(rows, row)
 	}
 	q := r.URL.Query()
@@ -339,17 +342,26 @@ func (w *webUI) agentConfig(rw http.ResponseWriter, r *http.Request) {
 	w.h.events.add(st.cfg.Name, "Agent config for %s downloaded by %s", st.cfg.Name, clientIP(r))
 }
 
+// agentBinaryGz serves the running binary, gzip-compressed (about a third of the size).
+func (w *webUI) agentBinaryGz(rw http.ResponseWriter, r *http.Request) {
+	if w.agentSite(rw, r) == nil {
+		return
+	}
+	if err := image.load(); err != nil {
+		http.Error(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	rw.Header().Set("Content-Type", "application/gzip")
+	rw.Header().Set("X-Binary-SHA256", image.sha)
+	http.ServeContent(rw, r, "roon-site-bridge.gz", image.modAt, bytes.NewReader(image.gz))
+}
+
 func (w *webUI) agentBinary(rw http.ResponseWriter, r *http.Request) {
 	if w.agentSite(rw, r) == nil {
 		return
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		http.Error(rw, err.Error(), http.StatusInternalServerError)
-		return
-	}
 	rw.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(rw, r, exe)
+	http.ServeFile(rw, r, "/proc/self/exe") // the running binary, matching the reported version
 }
 
 var installTmpl = template.Must(template.New("install").Parse(`#!/bin/sh
@@ -386,7 +398,12 @@ fi
 
 say "Downloading roon-site-bridge from $HUB"
 mkdir -p "$DIR"
-fetch "$HUB/agent/$SITE/bin?t=$TOKEN" "$DIR/roon-site-bridge.new"
+if command -v gunzip >/dev/null; then
+  fetch "$HUB/agent/$SITE/bin.gz?t=$TOKEN" "$DIR/roon-site-bridge.new.gz"
+  gunzip -f "$DIR/roon-site-bridge.new.gz"
+else
+  fetch "$HUB/agent/$SITE/bin?t=$TOKEN" "$DIR/roon-site-bridge.new"
+fi
 chmod 755 "$DIR/roon-site-bridge.new"
 "$DIR/roon-site-bridge.new" version >/dev/null || die "downloaded binary doesn't run"
 [ -f "$DIR/roon-site-bridge" ] && cp "$DIR/roon-site-bridge" "$DIR/roon-site-bridge.prev"
@@ -426,3 +443,5 @@ func (w *webUI) agentInstall(rw http.ResponseWriter, r *http.Request) {
 }
 
 func randRead(b []byte) (int, error) { return rand.Read(b) }
+
+func urlPathEscape(s string) string { return url.PathEscape(s) }

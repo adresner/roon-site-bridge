@@ -7,3 +7,4 @@ config-backups/
 /roon-site-bridge.new
 *.tmp
 learned-names.json
+standin-state.json

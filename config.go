@@ -43,14 +43,15 @@ type Config struct {
 	Debug        bool   `json:"debug"`
 
 	// hub
-	CoreIPs      []string          `json:"core_ips"`
-	CoreDelivery string            `json:"core_delivery"` // "unicast" (default) or "broadcast"
-	StatusListen string            `json:"status_listen"` // default 127.0.0.1:8099
-	WebListen    string            `json:"web_listen"`    // web admin, default :8080 ("off" disables)
-	HubAddress   string            `json:"hub_address"`   // address agents use to reach the hub (default: hub LAN IP)
-	StandInRange string            `json:"standin_range"`
-	RoonTokens   map[string]string `json:"roon_tokens,omitempty"` // Roon extension approval, per Core id (written by the hub) // spare hub-LAN addresses for remote AirPlay devices, e.g. 10.1.0.240-10.1.0.249
-	Sites        []Site            `json:"sites"`
+	CoreIPs         []string          `json:"core_ips"`
+	CoreDelivery    string            `json:"core_delivery"` // "unicast" (default) or "broadcast"
+	StatusListen    string            `json:"status_listen"` // default 127.0.0.1:8099
+	WebListen       string            `json:"web_listen"`    // web admin, default :8080 ("off" disables)
+	HubAddress      string            `json:"hub_address"`   // address agents use to reach the hub (default: hub LAN IP)
+	StandInRange    string            `json:"standin_range"`
+	RoonTokens      map[string]string `json:"roon_tokens,omitempty"`
+	AgentAutoUpdate *bool             `json:"agent_auto_update,omitempty"` // default true: agents update themselves from the hub // Roon extension approval, per Core id (written by the hub) // spare hub-LAN addresses for remote AirPlay devices, e.g. 10.1.0.240-10.1.0.249
+	Sites           []Site            `json:"sites"`
 	// admin_password_hash is read straight from the file at login (see passwd), not kept here.
 
 	// agent

@@ -81,7 +81,15 @@ func NewHub(cfg *Config, cfgPath string) (*Hub, error) {
 	}
 	h.si = newStandInMgr(h)
 	if cfg.StandInRange != "" {
-		h.si.cleanup() // drop leftovers from a previous run; mappings are relearned within ~30 s
+		active := map[string]bool{}
+		for _, s := range cfg.Sites {
+			for _, e := range s.Endpoints {
+				if e.StandIn != "" && !e.Paused && e.Has("airplay") {
+					active[e.StandIn] = true
+				}
+			}
+		}
+		h.si.restore(active) // keep forwarding from the last run: no silence across restarts
 		pool, _ := parseRange(cfg.StandInRange)
 		if !h.lanNet.Contains(pool[0]) || !h.lanNet.Contains(pool[len(pool)-1]) {
 			return nil, fmt.Errorf("stand-in range %s is not on the hub's network %s", cfg.StandInRange, h.lanNet)
@@ -233,7 +241,7 @@ func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
 
 // pushConfig sends the site's current allow-list to its agent.
 func (h *Hub) pushConfig(s *siteState) {
-	cfg, _ := json.Marshal(map[string]any{"endpoints": s.activeEndpoints()})
+	cfg, _ := json.Marshal(map[string]any{"endpoints": s.activeEndpoints(), "update": h.offerFor(s)})
 	s.mu.Lock()
 	addr := s.addr
 	s.mu.Unlock()

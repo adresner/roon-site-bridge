@@ -64,6 +64,9 @@ func (h *Hub) checks() []finding {
 			out = append(out, finding{"warn", name, fmt.Sprintf("%s: agent clock is off by %s.", name, skew.Round(time.Second)),
 				"Packets are rejected beyond 2 minutes. Enable NTP on the agent (timedatectl set-ntp true)."})
 		}
+		if online && strings.Contains(rep.Update, "failed") {
+			out = append(out, finding{"warn", name, name + ": agent " + rep.Update + ".", "It retries every 20 minutes. Or update it by hand: Sites → " + name + " → install command."})
+		}
 		if _, n, err := net.ParseCIDR(rep.LanNet); err == nil {
 			for other, on := range nets {
 				if on.Contains(n.IP) || n.Contains(on.IP) {
@@ -86,7 +89,7 @@ func portOf(addr string) string {
 
 // minAgentVersion is the oldest agent this hub works fully with. Bump it only when agent
 // behaviour changes (not for hub-only releases), so the "update" warning means something.
-const minAgentVersion = "0.7.1"
+const minAgentVersion = "0.9.0"
 
 // versionLess compares dotted versions numerically ("0.10.0" > "0.9.3").
 func versionLess(a, b string) bool {

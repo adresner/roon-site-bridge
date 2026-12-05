@@ -56,9 +56,13 @@ type Agent struct {
 	cands     map[string]*candidate // by IP
 	sessions  map[string]*querySession
 	gotConfig bool
-	lastHubRx time.Time
-	lastARP   time.Time
-	lastSweep time.Time
+
+	updating      bool
+	lastUpdateTry time.Time
+	updateStatus  string
+	lastHubRx     time.Time
+	lastARP       time.Time
+	lastSweep     time.Time
 
 	discIn    atomic.Uint64 // Core datagrams received from hub
 	toEP      atomic.Uint64 // datagrams sent to endpoints
@@ -349,12 +353,14 @@ func (a *Agent) noteCandidate(p *protoDef, ip net.IP, pkt []byte) {
 
 func (a *Agent) applyConfig(p []byte) {
 	var c struct {
-		Endpoints []Endpoint `json:"endpoints"`
+		Endpoints []Endpoint   `json:"endpoints"`
+		Update    *updateOffer `json:"update"`
 	}
 	if err := json.Unmarshal(p, &c); err != nil {
 		a.logf("bad config from hub: %v", err)
 		return
 	}
+	a.maybeUpdate(c.Update)
 	a.mu.Lock()
 	changed := !a.gotConfig || len(c.Endpoints) != len(a.eps)
 	next := map[string]*epState{}
@@ -551,6 +557,7 @@ func (a *Agent) report() map[string]any {
 		"sent_to_endpoints": a.toEP.Load(),
 		"endpoint_pkts_out": a.repliesTx.Load(),
 		"endpoints":         eps,
+		"update_status":     a.updateStatus,
 		"not_shared":        cr,
 	}
 }

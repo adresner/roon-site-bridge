@@ -16,6 +16,7 @@
       <span class="muted small">agent {{.Agent}}{{if .Version}} · v{{.Version}}{{end}}{{if .LanNet}} · {{.LanNet}}{{end}}{{if .Status}} · {{.Status}}{{end}} · {{.Devices}} device(s)</span>
     </summary>
     <div class="site-body">
+      {{if .Update}}<p class="small {{if or (contains .Update "failed") (contains .Update "by hand")}}warn{{else}}muted{{end}}">Self-update: {{.Update}}</p>{{end}}
       <h3>Install or update the agent</h3>
       <p class="small">On the agent box at {{.Name}} ({{.Agent}}), as root, run:</p>
       <pre class="cmd" tabindex="0">{{.Install}}</pre>

@@ -31,6 +31,7 @@ type agentReport struct {
 	LanIP     string       `json:"lan_ip"`
 	LanNet    string       `json:"lan_net"`
 	Interface string       `json:"interface"`
+	Update    string       `json:"update_status"`
 	Uptime    int          `json:"uptime_sec"`
 	Endpoints []epReport   `json:"endpoints"`
 	NotShared []candReport `json:"not_shared"`
@@ -66,11 +67,12 @@ func (h *Hub) webServer() {
 	w := &webUI{h: h, fails: map[string]int{}, tmpl: map[string]*template.Template{}}
 	h.web = w
 	funcs := template.FuncMap{
-		"ago":   fmtAgo,
-		"since": func(t time.Time) string { return fmtAgo(int(time.Since(t).Seconds())) },
-		"clock": func(t time.Time) string { return t.Format("15:04:05") },
-		"proto": protoLabel,
-		"join":  strings.Join,
+		"ago":      fmtAgo,
+		"since":    func(t time.Time) string { return fmtAgo(int(time.Since(t).Seconds())) },
+		"clock":    func(t time.Time) string { return t.Format("15:04:05") },
+		"proto":    protoLabel,
+		"join":     strings.Join,
+		"contains": strings.Contains,
 		"has": func(list []string, s string) bool {
 			for _, x := range list {
 				if x == s {
@@ -124,6 +126,7 @@ func (h *Hub) webServer() {
 	mux.HandleFunc("GET /agent/{site}/install.sh", w.agentInstall)
 	mux.HandleFunc("GET /agent/{site}/config.json", w.agentConfig)
 	mux.HandleFunc("GET /agent/{site}/bin", w.agentBinary)
+	mux.HandleFunc("GET /agent/{site}/bin.gz", w.agentBinaryGz)
 	mux.HandleFunc("GET /api/status", w.auth(func(rw http.ResponseWriter, r *http.Request, _ *session) {
 		rw.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(rw).Encode(h.status())
@@ -360,8 +363,8 @@ func (w *webUI) settings(rw http.ResponseWriter, r *http.Request, s *session) {
 		"Cores": strings.Join(w.h.cfg.CoreIPs, ", "), "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
 		"Interfaces": ifs, "LanIP": w.h.lanIP.String(), "LanNet": w.h.lanNet.String(), "Tunnel": portOf(w.h.cfg.TunnelListen),
 		"CfgPath": w.h.cfgPath, "Debug": w.h.cfg.Debug, "WebListen": w.h.cfg.WebListen, "HubAddress": w.h.cfg.HubAddress,
-		"StandInRange": w.h.cfg.StandInRange,
-		"Msg":          r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
+		"StandInRange": w.h.cfg.StandInRange, "AutoUpdate": w.h.cfg.AgentAutoUpdate == nil || *w.h.cfg.AgentAutoUpdate,
+		"Msg": r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
 	}
 	if r.URL.Query().Get("detect") == "1" {
 		found, err := detectCores(w.h.lanIP, w.h.bcast, 3*time.Second)
