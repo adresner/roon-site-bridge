@@ -241,6 +241,17 @@ func (a *Agent) deliverToEndpoints(m *Msg) {
 		}
 		return
 	}
+	// Roon Ready: if the Core asked from a temporary port, ask from a private socket too, so the
+	// device's answer is forwarded back to that exact port (readSession). Sent to the shared
+	// port instead, the answer reaches the Core at 9003, which it ignores, and after a Core
+	// restart the device stays lost until it searches by itself.
+	if m.SrcPort != uint16(p.Port) {
+		if s, err := a.session(p, m.SrcIP, m.SrcPort); err == nil {
+			out = s.conn
+		} else {
+			a.logf("%s session: %v", p.Name, err)
+		}
+	}
 	for _, t := range dst {
 		if _, err := out.WriteToUDP(m.Payload, &net.UDPAddr{IP: t.ip, Port: int(m.DstPort)}); err == nil {
 			a.toEP.Add(1)
