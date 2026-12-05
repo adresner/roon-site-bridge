@@ -41,7 +41,7 @@
             title="{{if $on}}Click to stop sharing {{$ep.Name}} as {{.Label}}{{else}}Click to share {{$ep.Name}} as {{.Label}}{{end}}">{{.Label}}</button>
         </form>{{end}}
       </div></td>
-      <td data-l="Address" class="mono">{{if .IPs}}{{join .IPs ", "}}{{else if .Paused}}<span class="muted">—</span>{{else}}<span class="muted">not on network</span>{{end}}</td>
+      <td data-l="Address" class="mono">{{if .IPs}}{{join .IPs ", "}}{{else if .Paused}}<span class="muted">—</span>{{else}}<span class="muted">not on network</span>{{end}}{{if and .StandIn (has .Protocols "airplay") (not .Paused)}}<br><span class="muted small" title="Roon sees this device at its stand-in address on the hub's network">stand-in {{.StandIn}}</span>{{end}}</td>
       <td data-l="Last heard">{{if .Paused}}<span class="muted">paused</span>{{else if .Heard}}{{.LastHeard}}{{else}}<span class="muted">not yet</span>{{end}}</td>
       <td class="right actions">
         <form method="post" action="/device/pause" class="inline">

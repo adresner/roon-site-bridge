@@ -20,7 +20,9 @@ import (
 	"time"
 )
 
-var version = "0.6.2"
+var version = "0.7.0"
+
+var hub *Hub
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `roon-site-bridge %s
@@ -80,6 +82,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("hub: %v", err)
 		}
+		hub = h
 		go h.Run()
 	case "agent":
 		a, err := NewAgent(cfg)
@@ -92,6 +95,9 @@ func main() {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 	log.Printf("stopping")
+	if hub != nil {
+		hub.si.cleanup() // remove stand-in addresses and NAT rules
+	}
 }
 
 func printStatus(addr string) int {

@@ -14,8 +14,9 @@ import (
 type Endpoint struct {
 	Name      string   `json:"name"`
 	MAC       string   `json:"mac"`
-	Protocols []string `json:"protocols"`        // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
-	Paused    bool     `json:"paused,omitempty"` // kept in the list but not shared (not sent to the agent)
+	Protocols []string `json:"protocols"`          // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
+	Paused    bool     `json:"paused,omitempty"`   // kept in the list but not shared (not sent to the agent)
+	StandIn   string   `json:"stand_in,omitempty"` // AirPlay: address on the hub's LAN that stands in for this device
 }
 
 func (e Endpoint) Has(proto string) bool {
@@ -47,6 +48,7 @@ type Config struct {
 	StatusListen string   `json:"status_listen"` // default 127.0.0.1:8099
 	WebListen    string   `json:"web_listen"`    // web admin, default :8080 ("off" disables)
 	HubAddress   string   `json:"hub_address"`   // address agents use to reach the hub (default: hub LAN IP)
+	StandInRange string   `json:"standin_range"` // spare hub-LAN addresses for remote AirPlay devices, e.g. 10.1.0.240-10.1.0.249
 	Sites        []Site   `json:"sites"`
 	// admin_password_hash is read straight from the file at login (see passwd), not kept here.
 
@@ -88,6 +90,11 @@ func LoadConfigBytes(b []byte, path string) (*Config, error) {
 		}
 		if c.WebListen == "" {
 			c.WebListen = ":8080"
+		}
+		if c.StandInRange != "" {
+			if _, err := parseRange(c.StandInRange); err != nil {
+				return nil, err
+			}
 		}
 		if len(c.CoreIPs) == 0 {
 			return nil, fmt.Errorf("hub needs core_ips")

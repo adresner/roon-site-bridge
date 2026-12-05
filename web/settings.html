@@ -28,6 +28,10 @@
     <label>Hub address for agents <input name="hub_address" value="{{.HubAddress}}" class="mono" placeholder="{{.LanIP}} (default)">
       <span class="hint">How agents at other sites reach this hub over the VPN. Leave empty to use {{.LanIP}}. Agents get it when you (re)run their install command.</span></label>
 
+    <label>Stand-in addresses for remote AirPlay <input name="standin_range" value="{{.StandInRange}}" class="mono" placeholder="e.g. 10.1.0.240-10.1.0.249">
+      <span class="hint">Spare addresses on the hub's network ({{.LanNet}}), outside your DHCP range. Each remote AirPlay device gets one:
+        Roon sends audio to it, and the hub forwards that to the device. Without this, remote AirPlay devices show up in Roon but play silence.</span></label>
+
     <details class="advanced"><summary>Advanced</summary>
       <div class="stack">
         <label>Delivery to the Core

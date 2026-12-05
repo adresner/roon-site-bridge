@@ -23,6 +23,16 @@ func (h *Hub) checks() []finding {
 				"The hub must run on the same network as the Core: it hands discovery to the Core directly. Fix the Core IP in Settings, or move the hub."})
 		}
 	}
+	if h.cfg.StandInRange == "" {
+		for _, s := range h.sites {
+			for _, e := range s.endpoints() {
+				if e.Has("airplay") && !e.Paused {
+					out = append(out, finding{"bad", s.cfg.Name, fmt.Sprintf("%s: %s is shared as AirPlay, but no stand-in range is set.", s.cfg.Name, e.Name),
+						"Roon will list it but play silence. Set spare addresses under Settings → Stand-in addresses."})
+				}
+			}
+		}
+	}
 	if len(h.sites) == 0 {
 		out = append(out, finding{"info", "", "No remote sites yet.", "Add one under Sites, then run the install command on a Linux box at that site."})
 	}

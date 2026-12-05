@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -161,5 +163,57 @@ func TestSOODRoundTrip(t *testing.T) {
 	}
 	if _, _, ok := soodDecode(b[:len(b)-3]); ok {
 		t.Fatal("truncated accepted")
+	}
+}
+
+func TestRewriteToStandIn(t *testing.T) {
+	f, err := os.Open("testdata/mdns-sonos-answers.hex")
+	if err != nil {
+		t.Skip("no samples")
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		parts := strings.Fields(sc.Text())
+		b, _ := hex.DecodeString(parts[len(parts)-1])
+		var devIP net.IP
+		for _, ip := range []string{"10.3.0.56", "10.3.0.92"} {
+			if bytes.Contains(b, net.ParseIP(ip).To4()) {
+				devIP = net.ParseIP(ip).To4()
+			}
+		}
+		if devIP == nil {
+			continue
+		}
+		si := net.ParseIP("10.1.0.240").To4()
+		out := mdnsRewrite(b, devIP, si)
+		if out == nil || hasType(t, out, 28) {
+			t.Fatal("rewrite failed or AAAA left")
+		}
+		if bytes.Contains(out, devIP) || !bytes.Contains(out, si) {
+			t.Fatalf("A record not rewritten to stand-in")
+		}
+		if strings.Join(airplayNames(b), "|") != strings.Join(airplayNames(out), "|") {
+			t.Fatal("names changed")
+		}
+	}
+}
+
+func TestParseRangeAndAssign(t *testing.T) {
+	if _, err := parseRange("10.1.0.249-10.1.0.240"); err == nil {
+		t.Fatal("reversed range accepted")
+	}
+	sites := []Site{{Name: "A", Endpoints: []Endpoint{
+		{Name: "x", MAC: "aa:aa:aa:aa:aa:01", Protocols: []string{"airplay"}},
+		{Name: "y", MAC: "aa:aa:aa:aa:aa:02", Protocols: []string{"raat"}},
+		{Name: "z", MAC: "aa:aa:aa:aa:aa:03", Protocols: []string{"sonos", "airplay"}, StandIn: "10.1.0.240"},
+	}}}
+	changed, err := assignStandIns(sites, "10.1.0.240-10.1.0.241")
+	if err != nil || !changed || sites[0].Endpoints[0].StandIn != "10.1.0.241" || sites[0].Endpoints[1].StandIn != "" {
+		t.Fatalf("assign: %v %v %+v", changed, err, sites[0].Endpoints)
+	}
+	sites[0].Endpoints = append(sites[0].Endpoints, Endpoint{Name: "w", MAC: "aa:aa:aa:aa:aa:04", Protocols: []string{"airplay"}})
+	if _, err := assignStandIns(sites, "10.1.0.240-10.1.0.241"); err == nil {
+		t.Fatal("full range not reported")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"net"
 	"strings"
 )
 
@@ -195,7 +196,11 @@ func airplayNames(b []byte) []string {
 // the Core's site, and Roon may try them first and stall. Names are written uncompressed, so
 // removing records can't break compression pointers. Returns the packet unchanged if it has
 // no AAAA record, or nil if it can't be parsed.
-func mdnsStripAAAA(b []byte) []byte {
+func mdnsStripAAAA(b []byte) []byte { return mdnsRewrite(b, nil, nil) }
+
+// mdnsRewrite is mdnsStripAAAA plus, when from/to are set, A records for `from` rewritten to
+// `to` and any other A records dropped, so the Core sees exactly one address: the stand-in.
+func mdnsRewrite(b []byte, from, to net.IP) []byte {
 	if len(b) < 12 {
 		return nil
 	}
@@ -264,6 +269,14 @@ func mdnsStripAAAA(b []byte) []byte {
 			}
 			if r.typ == 28 { // AAAA
 				r.keep, any = false, true
+			}
+			if r.typ == 1 && to != nil { // A
+				if len(r.rdata) == 4 && net.IP(r.rdata).Equal(from) {
+					r.rdata = append([]byte(nil), to.To4()...)
+				} else {
+					r.keep = false
+				}
+				any = true
 			}
 			recs[sec] = append(recs[sec], r)
 			off = rd + rdlen

@@ -261,10 +261,10 @@ func (w *webUI) logout(rw http.ResponseWriter, r *http.Request, _ *session) {
 // --- views ---
 
 type epView struct {
-	Name, MAC, LastHeard string
-	IPs                  []string
-	Protocols            []string
-	Heard, Paused        bool
+	Name, MAC, LastHeard, StandIn string
+	IPs                           []string
+	Protocols                     []string
+	Heard, Paused                 bool
 }
 
 type siteView struct {
@@ -294,7 +294,7 @@ func (w *webUI) sites() []siteView {
 			for _, p := range e.Protocols {
 				shared[e.MAC+"/"+p] = true
 			}
-			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never", Paused: e.Paused}
+			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never", Paused: e.Paused, StandIn: e.StandIn}
 			if r, ok := rep[e.MAC]; ok {
 				ev.IPs = r.IPs
 				if r.LastSeenSec >= 0 {
@@ -352,7 +352,8 @@ func (w *webUI) settings(rw http.ResponseWriter, r *http.Request, s *session) {
 		"Cores": strings.Join(w.h.cfg.CoreIPs, ", "), "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
 		"Interfaces": ifs, "LanIP": w.h.lanIP.String(), "LanNet": w.h.lanNet.String(), "Tunnel": portOf(w.h.cfg.TunnelListen),
 		"CfgPath": w.h.cfgPath, "Debug": w.h.cfg.Debug, "WebListen": w.h.cfg.WebListen, "HubAddress": w.h.cfg.HubAddress,
-		"Msg": r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
+		"StandInRange": w.h.cfg.StandInRange,
+		"Msg":          r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
 	}
 	if r.URL.Query().Get("detect") == "1" {
 		found, err := detectCores(w.h.lanIP, w.h.bcast, 3*time.Second)
@@ -663,12 +664,24 @@ func (h *Hub) editEndpoints(s *siteState, fn func([]Endpoint) ([]Endpoint, error
 		}
 		sites = append(sites, site)
 	}
+	if _, err := assignStandIns(sites, h.cfg.StandInRange); err != nil {
+		return err
+	}
 	if err := updateConfigFile(h.cfgPath, "sites", sites); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.cfg.Endpoints = next
-	s.mu.Unlock()
+	active := map[string]bool{}
+	for i, x := range h.sites {
+		x.mu.Lock()
+		x.cfg.Endpoints = sites[i].Endpoints
+		x.mu.Unlock()
+		for _, e := range sites[i].Endpoints {
+			if e.StandIn != "" && !e.Paused && e.Has("airplay") {
+				active[e.StandIn] = true
+			}
+		}
+	}
+	h.si.sync(active)
 	h.pushConfig(s)
 	log.Printf("[hub] site %s allow-list now %d endpoint(s) (saved)", s.cfg.Name, len(next))
 	return nil

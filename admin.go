@@ -66,6 +66,18 @@ func (w *webUI) settingsSave(rw http.ResponseWriter, r *http.Request, _ *session
 			return
 		}
 	}
+	standin := strings.ReplaceAll(strings.TrimSpace(r.FormValue("standin_range")), " ", "")
+	if standin != "" {
+		pool, err := parseRange(standin)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		if !w.h.lanNet.Contains(pool[0]) {
+			fail(fmt.Sprintf("Stand-in range must be on the hub's network (%s).", w.h.lanNet))
+			return
+		}
+	}
 	delivery := r.FormValue("delivery")
 	if delivery != "unicast" && delivery != "broadcast" {
 		delivery = "unicast"
@@ -81,6 +93,7 @@ func (w *webUI) settingsSave(rw http.ResponseWriter, r *http.Request, _ *session
 	fields := map[string]any{
 		"core_ips": cores, "interface": iface, "core_delivery": delivery,
 		"debug": r.FormValue("debug") == "on", "web_listen": web, "hub_address": nilIfEmpty(hubAddr),
+		"standin_range": nilIfEmpty(standin),
 	}
 	w.h.cfgMu.Lock()
 	err := updateConfigFields(w.h.cfgPath, fields)

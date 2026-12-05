@@ -49,6 +49,7 @@ type Hub struct {
 	ls  map[byte]*net.UDPConn // discovery listeners by protocol
 	raw *rawSender
 	l2  *l2Sender
+	si  *standInMgr
 	dd  *dedup
 
 	macMu   sync.Mutex
@@ -71,6 +72,21 @@ func NewHub(cfg *Config, cfgPath string) (*Hub, error) {
 		ip := net.ParseIP(s).To4()
 		h.cores = append(h.cores, ip)
 		h.coreOK[ip.String()] = true
+	}
+	h.si = newStandInMgr(h)
+	if cfg.StandInRange != "" {
+		h.si.cleanup() // drop leftovers from a previous run; mappings are relearned within ~30 s
+		pool, _ := parseRange(cfg.StandInRange)
+		if !h.lanNet.Contains(pool[0]) || !h.lanNet.Contains(pool[len(pool)-1]) {
+			return nil, fmt.Errorf("stand-in range %s is not on the hub's network %s", cfg.StandInRange, h.lanNet)
+		}
+		if changed, err := assignStandIns(cfg.Sites, cfg.StandInRange); err != nil {
+			log.Printf("[hub] %v", err)
+		} else if changed {
+			if err := updateConfigFile(cfgPath, "sites", cfg.Sites); err != nil {
+				log.Printf("[hub] saving stand-in assignments: %v", err)
+			}
+		}
 	}
 	for _, s := range cfg.Sites {
 		key, _ := parseKey(s.Key)
@@ -216,6 +232,26 @@ func (h *Hub) pushConfig(s *siteState) {
 	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), addr)
 }
 
+// standInFor returns the stand-in address of the AirPlay endpoint the agent last saw at ip.
+func (s *siteState) standInFor(ip net.IP) net.IP {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	mac := ""
+	for _, r := range s.report.Endpoints {
+		for _, x := range r.IPs {
+			if x == ip.String() {
+				mac = r.MAC
+			}
+		}
+	}
+	for _, e := range s.cfg.Endpoints {
+		if e.MAC == mac && mac != "" && e.StandIn != "" && !e.Paused && e.Has("airplay") {
+			return net.ParseIP(e.StandIn).To4()
+		}
+	}
+	return nil
+}
+
 // activeEndpoints is the allow-list the agent gets: paused devices are left out.
 func (s *siteState) activeEndpoints() []Endpoint {
 	var out []Endpoint
@@ -264,13 +300,24 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 	h.events.addThrottled("ep:"+s.cfg.Name+":"+ipStr+":"+p.Name, time.Minute, s.cfg.Name, "%s (%s, %s) → Core: %s discovery", s.nameForIP(ipStr), ipStr, s.cfg.Name, protoLabel(p.Name))
 	// mDNS: Roon only takes AirPlay announcements that arrive addressed to the mDNS group.
 	// Send exactly that, but in a frame addressed to the Core's MAC, so only the Core gets it.
+	var mdnsSrc net.IP // sender the Core will see for an AirPlay announcement
 	if p.ID == ProtoMDNS {
-		// Remote IPv6 addresses are unreachable over the IPv4 VPN; don't let Roon try them.
-		if pkt := mdnsStripAAAA(m.Payload); pkt != nil {
-			m.Payload = pkt
+		// With a stand-in: announce from it, A record rewritten to it, NAT to the device.
+		// Without one: announce from the hub (Roon lists it, but can't stream to it).
+		// Either way remote IPv6 is dropped: unreachable over an IPv4 VPN.
+		var pkt []byte
+		if si := s.standInFor(m.SrcIP); si != nil {
+			pkt = mdnsRewrite(m.Payload, m.SrcIP, si)
+			mdnsSrc = si
+			h.si.learn(si.String(), m.SrcIP.String())
 		} else {
+			pkt = mdnsStripAAAA(m.Payload)
+			mdnsSrc = h.lanIP
+		}
+		if pkt == nil {
 			return
 		}
+		m.Payload = pkt
 	}
 	if p.ID == ProtoMDNS && h.cfg.CoreDelivery != "broadcast" {
 		for _, c := range h.cores {
@@ -280,9 +327,9 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 			// address records from an on-link sender; the records inside still give the
 			// remote device's own IP, which is what Roon connects to.
 			if mac != nil {
-				err = h.l2.send(mac, h.lanIP, uint16(p.Port), p.Group, uint16(p.Port), m.Payload)
+				err = h.l2.send(mac, mdnsSrc, uint16(p.Port), p.Group, uint16(p.Port), m.Payload)
 			} else {
-				err = h.raw.send(h.lanIP, uint16(p.Port), c, uint16(p.Port), m.Payload) // fallback
+				err = h.raw.send(mdnsSrc, uint16(p.Port), c, uint16(p.Port), m.Payload) // fallback
 			}
 			if err != nil {
 				log.Printf("[hub] deliver %s %s:%d -> %s failed: %v", p.Name, m.SrcIP, m.SrcPort, c, err)
