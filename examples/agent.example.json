@@ -1,0 +1,1 @@
+{ "role": "agent", "site": "Office", "interface": "eth0", "tunnel_listen": ":9005", "hub": "10.1.0.20:9005", "key": "<same key as this site in the hub config>" }

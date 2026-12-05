@@ -1,0 +1,16 @@
+[Unit]
+Description=Roon Site Bridge
+Documentation=https://github.com/roon-site-bridge/roon-site-bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/roon-site-bridge/roon-site-bridge -config /opt/roon-site-bridge/config.json
+Restart=always
+RestartSec=3
+# The hub needs CAP_NET_RAW to hand endpoint packets to the Core with the endpoint's address.
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,98 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"net"
+	"time"
+)
+
+// Tunnel wire format (UDP between hub and agents):
+//
+//	[0:4]   magic "RSB1"
+//	[4]     message type
+//	[5:13]  send time, unix nanoseconds (big endian)
+//	[13]    protocol (1 = RAAT/SOOD)
+//	[14:18] original source IPv4
+//	[18:20] original source port
+//	[20:22] original destination port
+//	[22:n-16] payload (the original discovery datagram, or JSON for control messages)
+//	[n-16:n]  HMAC-SHA256(key, bytes[0:n-16]) truncated to 16 bytes
+const (
+	wireMagic = "RSB1"
+	hdrLen    = 22
+	tagLen    = 16
+	maxSkew   = 120 * time.Second
+
+	TypeDiscovery = 1 // hub -> agent: datagram from the Core, deliver to allowed endpoints
+	TypeReply     = 2 // agent -> hub: datagram from an allowed endpoint, deliver to the Core
+	TypeConfig    = 3 // hub -> agent: allow-list (JSON)
+	TypeHeartbeat = 4 // agent -> hub: status (JSON)
+
+	ProtoRAAT = 1
+	PortRAAT  = 9003
+)
+
+var (
+	errShort = errors.New("short or foreign packet")
+	errAuth  = errors.New("bad authentication tag")
+	errStale = errors.New("timestamp outside allowed skew (check clocks/NTP)")
+)
+
+type Msg struct {
+	Type    byte
+	Time    time.Time
+	Proto   byte
+	SrcIP   net.IP
+	SrcPort uint16
+	DstPort uint16
+	Payload []byte
+}
+
+func Encode(key []byte, m *Msg) []byte {
+	b := make([]byte, hdrLen, hdrLen+len(m.Payload)+tagLen)
+	copy(b, wireMagic)
+	b[4] = m.Type
+	t := m.Time
+	if t.IsZero() {
+		t = time.Now()
+	}
+	binary.BigEndian.PutUint64(b[5:13], uint64(t.UnixNano()))
+	b[13] = m.Proto
+	if ip4 := m.SrcIP.To4(); ip4 != nil {
+		copy(b[14:18], ip4)
+	}
+	binary.BigEndian.PutUint16(b[18:20], m.SrcPort)
+	binary.BigEndian.PutUint16(b[20:22], m.DstPort)
+	b = append(b, m.Payload...)
+	h := hmac.New(sha256.New, key)
+	h.Write(b)
+	return append(b, h.Sum(nil)[:tagLen]...)
+}
+
+func Decode(key []byte, b []byte, now time.Time) (*Msg, error) {
+	if len(b) < hdrLen+tagLen || string(b[:4]) != wireMagic {
+		return nil, errShort
+	}
+	body := b[:len(b)-tagLen]
+	h := hmac.New(sha256.New, key)
+	h.Write(body)
+	if !hmac.Equal(h.Sum(nil)[:tagLen], b[len(b)-tagLen:]) {
+		return nil, errAuth
+	}
+	t := time.Unix(0, int64(binary.BigEndian.Uint64(b[5:13])))
+	if d := now.Sub(t); d > maxSkew || d < -maxSkew {
+		return nil, errStale
+	}
+	return &Msg{
+		Type:    b[4],
+		Time:    t,
+		Proto:   b[13],
+		SrcIP:   net.IPv4(b[14], b[15], b[16], b[17]).To4(),
+		SrcPort: binary.BigEndian.Uint16(b[18:20]),
+		DstPort: binary.BigEndian.Uint16(b[20:22]),
+		Payload: append([]byte(nil), body[hdrLen:]...),
+	}, nil
+}

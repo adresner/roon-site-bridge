@@ -1,0 +1,132 @@
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+)
+
+// Endpoint is a device at a remote site that is allowed to talk to the Core.
+// Devices are identified by MAC so DHCP address changes don't break the allow-list.
+type Endpoint struct {
+	Name      string   `json:"name"`
+	MAC       string   `json:"mac"`
+	Protocols []string `json:"protocols"` // "raat" (more in later phases)
+}
+
+func (e Endpoint) Has(proto string) bool {
+	for _, p := range e.Protocols {
+		if p == proto {
+			return true
+		}
+	}
+	return false
+}
+
+// Site is a remote location running an agent (hub config only).
+type Site struct {
+	Name      string     `json:"name"`
+	Agent     string     `json:"agent"` // agent tunnel address, host:port
+	Key       string     `json:"key"`   // 64 hex chars (32 bytes), shared with that agent
+	Endpoints []Endpoint `json:"endpoints"`
+}
+
+type Config struct {
+	Role         string `json:"role"`          // "hub" or "agent"
+	Interface    string `json:"interface"`     // LAN interface, e.g. eth0
+	TunnelListen string `json:"tunnel_listen"` // e.g. ":9005"
+	Debug        bool   `json:"debug"`
+
+	// hub
+	CoreIPs      []string `json:"core_ips"`
+	CoreDelivery string   `json:"core_delivery"` // "unicast" (default) or "broadcast"
+	StatusListen string   `json:"status_listen"` // default 127.0.0.1:8099
+	Sites        []Site   `json:"sites"`
+
+	// agent
+	Site string `json:"site"`
+	Hub  string `json:"hub"` // hub tunnel address, host:port
+	Key  string `json:"key"`
+}
+
+func LoadConfig(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c Config
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if c.Interface == "" {
+		c.Interface = "eth0"
+	}
+	if c.TunnelListen == "" {
+		c.TunnelListen = ":9005"
+	}
+	switch c.Role {
+	case "hub":
+		if c.CoreDelivery == "" {
+			c.CoreDelivery = "unicast"
+		}
+		if c.CoreDelivery != "unicast" && c.CoreDelivery != "broadcast" {
+			return nil, fmt.Errorf("core_delivery must be unicast or broadcast")
+		}
+		if c.StatusListen == "" {
+			c.StatusListen = "127.0.0.1:8099"
+		}
+		if len(c.CoreIPs) == 0 {
+			return nil, fmt.Errorf("hub needs core_ips")
+		}
+		for _, ip := range c.CoreIPs {
+			if net.ParseIP(ip).To4() == nil {
+				return nil, fmt.Errorf("bad core ip %q", ip)
+			}
+		}
+		for i := range c.Sites {
+			s := &c.Sites[i]
+			if _, err := parseKey(s.Key); err != nil {
+				return nil, fmt.Errorf("site %s: %w", s.Name, err)
+			}
+			if _, err := net.ResolveUDPAddr("udp4", s.Agent); err != nil {
+				return nil, fmt.Errorf("site %s agent: %w", s.Name, err)
+			}
+			for j := range s.Endpoints {
+				m, err := normMAC(s.Endpoints[j].MAC)
+				if err != nil {
+					return nil, fmt.Errorf("site %s endpoint %s: %w", s.Name, s.Endpoints[j].Name, err)
+				}
+				s.Endpoints[j].MAC = m
+			}
+		}
+	case "agent":
+		if c.Site == "" || c.Hub == "" {
+			return nil, fmt.Errorf("agent needs site and hub")
+		}
+		if _, err := parseKey(c.Key); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("role must be hub or agent")
+	}
+	return &c, nil
+}
+
+func parseKey(s string) ([]byte, error) {
+	k, err := hex.DecodeString(s)
+	if err != nil || len(k) != 32 {
+		return nil, fmt.Errorf("key must be 64 hex characters (run: roon-site-bridge genkey)")
+	}
+	return k, nil
+}
+
+func normMAC(s string) (string, error) {
+	hw, err := net.ParseMAC(strings.TrimSpace(s))
+	if err != nil || len(hw) != 6 {
+		return "", fmt.Errorf("bad mac %q", s)
+	}
+	return hw.String(), nil
+}

@@ -1,0 +1,242 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// SO_REUSEPORT (Linux value; not exported by package syscall).
+const soReusePort = 0xf
+
+var raatGroup = net.IPv4(239, 255, 90, 90).To4()
+
+// listenShared binds 0.0.0.0:port with SO_REUSEADDR+SO_REUSEPORT (so it can coexist
+// with other discovery listeners) and SO_BROADCAST.
+func listenShared(port int) (*net.UDPConn, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) {
+			for _, o := range []int{syscall.SO_REUSEADDR, soReusePort, syscall.SO_BROADCAST} {
+				if serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, o, 1); serr != nil {
+					return
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return serr
+	}}
+	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		return nil, err
+	}
+	return pc.(*net.UDPConn), nil
+}
+
+func joinGroup(c *net.UDPConn, group, ifaceIP net.IP) error {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	err = raw.Control(func(fd uintptr) {
+		mreq := &syscall.IPMreq{}
+		copy(mreq.Multiaddr[:], group.To4())
+		copy(mreq.Interface[:], ifaceIP.To4())
+		serr = syscall.SetsockoptIPMreq(int(fd), syscall.IPPROTO_IP, syscall.IP_ADD_MEMBERSHIP, mreq)
+	})
+	if err != nil {
+		return err
+	}
+	return serr
+}
+
+// ifaceIPv4 returns the interface's first IPv4 address and subnet.
+func ifaceIPv4(name string) (net.IP, *net.IPNet, error) {
+	ifi, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			return n.IP.To4(), n, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%s has no IPv4 address", name)
+}
+
+func broadcastAddr(n *net.IPNet) net.IP {
+	ip := n.IP.To4()
+	b := make(net.IP, 4)
+	for i := range b {
+		b[i] = ip[i] | ^n.Mask[len(n.Mask)-4+i]
+	}
+	return b
+}
+
+// rawSender sends UDP datagrams with an arbitrary (spoofed) source address.
+// Needs root / CAP_NET_RAW. Used only by the hub, only on its own LAN.
+type rawSender struct{ fd int }
+
+func newRawSender() (*rawSender, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
+	if err != nil {
+		return nil, fmt.Errorf("raw socket (needs root/CAP_NET_RAW): %w", err)
+	}
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	return &rawSender{fd: fd}, nil
+}
+
+func (r *rawSender) send(src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
+	var sa syscall.SockaddrInet4
+	copy(sa.Addr[:], dst.To4())
+	return syscall.Sendto(r.fd, buildIPv4UDP(src, sport, dst, dport, payload), 0, &sa)
+}
+
+func buildIPv4UDP(src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) []byte {
+	s4, d4 := src.To4(), dst.To4()
+	ulen := 8 + len(payload)
+	b := make([]byte, 20+ulen)
+	b[0] = 0x45
+	binary.BigEndian.PutUint16(b[2:4], uint16(len(b)))
+	binary.BigEndian.PutUint16(b[4:6], uint16(rand.Uint32()))
+	b[8] = 64 // TTL
+	b[9] = syscall.IPPROTO_UDP
+	copy(b[12:16], s4)
+	copy(b[16:20], d4)
+	binary.BigEndian.PutUint16(b[10:12], checksum(b[:20]))
+
+	u := b[20:]
+	binary.BigEndian.PutUint16(u[0:2], sport)
+	binary.BigEndian.PutUint16(u[2:4], dport)
+	binary.BigEndian.PutUint16(u[4:6], uint16(ulen))
+	copy(u[8:], payload)
+	ps := make([]byte, 12+ulen)
+	copy(ps[0:4], s4)
+	copy(ps[4:8], d4)
+	ps[9] = syscall.IPPROTO_UDP
+	binary.BigEndian.PutUint16(ps[10:12], uint16(ulen))
+	copy(ps[12:], u)
+	c := checksum(ps)
+	if c == 0 {
+		c = 0xffff
+	}
+	binary.BigEndian.PutUint16(u[6:8], c)
+	return b
+}
+
+func checksum(b []byte) uint16 {
+	var s uint32
+	for i := 0; i+1 < len(b); i += 2 {
+		s += uint32(b[i])<<8 | uint32(b[i+1])
+	}
+	if len(b)%2 == 1 {
+		s += uint32(b[len(b)-1]) << 8
+	}
+	for s>>16 != 0 {
+		s = s&0xffff + s>>16
+	}
+	return ^uint16(s)
+}
+
+// dedup drops identical datagrams (same source + payload) seen within a short window.
+// Devices often send the same discovery packet to broadcast and multicast at once.
+type dedup struct {
+	mu     sync.Mutex
+	seen   map[uint64]time.Time
+	window time.Duration
+}
+
+func newDedup(w time.Duration) *dedup { return &dedup{seen: map[uint64]time.Time{}, window: w} }
+
+func (d *dedup) dup(ip net.IP, port uint16, payload []byte) bool {
+	h := fnv.New64a()
+	h.Write(ip.To4())
+	h.Write([]byte{byte(port >> 8), byte(port)})
+	h.Write(payload)
+	k := h.Sum64()
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t, ok := d.seen[k]; ok && now.Sub(t) < d.window {
+		return true
+	}
+	d.seen[k] = now
+	if len(d.seen) > 4096 {
+		for k, t := range d.seen {
+			if now.Sub(t) > d.window {
+				delete(d.seen, k)
+			}
+		}
+	}
+	return false
+}
+
+type arpEntry struct {
+	IP  net.IP
+	MAC string
+}
+
+// readARP returns complete entries from the kernel neighbor table for one interface.
+func readARP(dev string) ([]arpEntry, error) {
+	f, err := os.Open("/proc/net/arp")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []arpEntry
+	sc := bufio.NewScanner(f)
+	sc.Scan() // header
+	for sc.Scan() {
+		fl := strings.Fields(sc.Text())
+		// IP, HW type, Flags, HW address, Mask, Device
+		if len(fl) < 6 || fl[5] != dev || fl[2] == "0x0" || fl[3] == "00:00:00:00:00:00" {
+			continue
+		}
+		if ip := net.ParseIP(fl[0]).To4(); ip != nil {
+			out = append(out, arpEntry{IP: ip, MAC: strings.ToLower(fl[3])})
+		}
+	}
+	return out, sc.Err()
+}
+
+// sweep sends one tiny datagram to every host in the subnet (UDP discard port 9),
+// which makes the kernel ARP for each address and fills the neighbor table.
+// No privileges needed. Skipped for subnets larger than /22.
+func sweep(n *net.IPNet) {
+	ones, bits := n.Mask.Size()
+	if bits-ones > 10 {
+		return
+	}
+	base := binary.BigEndian.Uint32(n.IP.To4().Mask(n.Mask))
+	count := uint32(1) << uint(bits-ones)
+	for i := uint32(1); i < count-1; i++ {
+		ip := make(net.IP, 4)
+		binary.BigEndian.PutUint32(ip, base+i)
+		if c, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip, Port: 9}); err == nil {
+			c.Write([]byte{0})
+			c.Close()
+		}
+		if i%32 == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}

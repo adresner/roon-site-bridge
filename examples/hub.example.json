@@ -1,0 +1,24 @@
+{
+  "role": "hub",
+  "interface": "eth0",
+  "tunnel_listen": ":9005",
+  "core_ips": ["10.1.0.15"],
+  "core_delivery": "unicast",
+  "status_listen": "127.0.0.1:8099",
+  "sites": [
+    {
+      "name": "Office",
+      "agent": "10.2.0.30:9005",
+      "key": "<run: roon-site-bridge genkey>",
+      "endpoints": [
+        { "name": "Holo Red", "mac": "02:00:00:00:01:21", "protocols": ["raat"] }
+      ]
+    },
+    {
+      "name": "Cabin",
+      "agent": "10.3.0.14:9005",
+      "key": "<run: roon-site-bridge genkey>",
+      "endpoints": []
+    }
+  ]
+}

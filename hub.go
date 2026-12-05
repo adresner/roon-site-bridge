@@ -1,0 +1,264 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const offlineAfter = 35 * time.Second
+
+type siteState struct {
+	cfg  Site
+	key  []byte
+	addr *net.UDPAddr
+
+	mu        sync.Mutex
+	lastHB    time.Time
+	online    bool
+	agentInfo json.RawMessage
+
+	discoveryOut atomic.Uint64 // Core datagrams sent to this site
+	repliesIn    atomic.Uint64 // endpoint datagrams received from this site
+	rejected     atomic.Uint64 // packets that failed auth/skew
+}
+
+type Hub struct {
+	cfg    *Config
+	lanIP  net.IP
+	lanNet *net.IPNet
+	bcast  net.IP
+	cores  []net.IP
+	coreOK map[string]bool
+	sites  []*siteState
+	byIP   map[string]*siteState
+
+	tun  *net.UDPConn
+	raat *net.UDPConn
+	raw  *rawSender
+	dd   *dedup
+
+	delivered atomic.Uint64 // datagrams handed to the Core
+	started   time.Time
+}
+
+func NewHub(cfg *Config) (*Hub, error) {
+	h := &Hub{cfg: cfg, coreOK: map[string]bool{}, byIP: map[string]*siteState{}, dd: newDedup(250 * time.Millisecond), started: time.Now()}
+	var err error
+	if h.lanIP, h.lanNet, err = ifaceIPv4(cfg.Interface); err != nil {
+		return nil, err
+	}
+	h.bcast = broadcastAddr(h.lanNet)
+	for _, s := range cfg.CoreIPs {
+		ip := net.ParseIP(s).To4()
+		h.cores = append(h.cores, ip)
+		h.coreOK[ip.String()] = true
+	}
+	for _, s := range cfg.Sites {
+		key, _ := parseKey(s.Key)
+		addr, _ := net.ResolveUDPAddr("udp4", s.Agent)
+		st := &siteState{cfg: s, key: key, addr: addr}
+		h.sites = append(h.sites, st)
+		h.byIP[addr.IP.String()] = st
+	}
+	if h.raw, err = newRawSender(); err != nil {
+		return nil, err
+	}
+	tunAddr, err := net.ResolveUDPAddr("udp4", cfg.TunnelListen)
+	if err != nil {
+		return nil, err
+	}
+	if h.tun, err = net.ListenUDP("udp4", tunAddr); err != nil {
+		return nil, fmt.Errorf("tunnel listen: %w", err)
+	}
+	if h.raat, err = listenShared(PortRAAT); err != nil {
+		return nil, fmt.Errorf("raat listen: %w", err)
+	}
+	if err := joinGroup(h.raat, raatGroup, h.lanIP); err != nil {
+		return nil, fmt.Errorf("join %s: %w", raatGroup, err)
+	}
+	return h, nil
+}
+
+func (h *Hub) Run() {
+	log.Printf("[hub] %s on %s (%s), cores %v, delivery=%s, tunnel %s, %d site(s)",
+		version, h.cfg.Interface, h.lanIP, h.cfg.CoreIPs, h.cfg.CoreDelivery, h.cfg.TunnelListen, len(h.sites))
+	for _, s := range h.sites {
+		log.Printf("[hub] site %s -> agent %s, %d endpoint(s)", s.cfg.Name, s.addr, len(s.cfg.Endpoints))
+	}
+	go h.statusServer()
+	go h.watchdog()
+	go h.raatLoop()
+	h.tunnelLoop()
+}
+
+// raatLoop: discovery from the Core on the hub LAN -> every site that shares RAAT endpoints.
+func (h *Hub) raatLoop() {
+	buf := make([]byte, 65535)
+	for {
+		n, src, err := h.raat.ReadFromUDP(buf)
+		if err != nil {
+			log.Fatalf("[hub] raat read: %v", err)
+		}
+		ip := src.IP.To4()
+		if !h.coreOK[ip.String()] || h.dd.dup(ip, uint16(src.Port), buf[:n]) {
+			continue
+		}
+		pkt := buf[:n]
+		for _, s := range h.sites {
+			if !siteHas(s.cfg, "raat") {
+				continue
+			}
+			m := &Msg{Type: TypeDiscovery, Proto: ProtoRAAT, SrcIP: ip, SrcPort: uint16(src.Port), DstPort: PortRAAT, Payload: pkt}
+			if _, err := h.tun.WriteToUDP(Encode(s.key, m), s.addr); err == nil {
+				s.discoveryOut.Add(1)
+			}
+			if h.cfg.Debug {
+				log.Printf("[hub] core %s:%d -> site %s (%d bytes)", ip, src.Port, s.cfg.Name, n)
+			}
+		}
+	}
+}
+
+func (h *Hub) tunnelLoop() {
+	buf := make([]byte, 65535)
+	for {
+		n, src, err := h.tun.ReadFromUDP(buf)
+		if err != nil {
+			log.Fatalf("[hub] tunnel read: %v", err)
+		}
+		s := h.byIP[src.IP.To4().String()]
+		if s == nil {
+			continue // not one of our agents
+		}
+		m, err := Decode(s.key, buf[:n], time.Now())
+		if err != nil {
+			if s.rejected.Add(1)%50 == 1 {
+				log.Printf("[hub] site %s: rejected packet from %s: %v", s.cfg.Name, src, err)
+			}
+			continue
+		}
+		switch m.Type {
+		case TypeHeartbeat:
+			h.onHeartbeat(s, src, m)
+		case TypeReply:
+			s.repliesIn.Add(1)
+			h.deliverToCore(s, m)
+		}
+	}
+}
+
+func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
+	s.mu.Lock()
+	wasOnline := s.online
+	s.lastHB, s.online = time.Now(), true
+	s.agentInfo = json.RawMessage(m.Payload)
+	s.addr = src // follow the agent's actual source port
+	s.mu.Unlock()
+	if !wasOnline {
+		log.Printf("[hub] site %s agent ONLINE (%s)", s.cfg.Name, src)
+	}
+	cfg, _ := json.Marshal(map[string]any{"endpoints": s.cfg.Endpoints})
+	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), src)
+}
+
+func (h *Hub) deliverToCore(s *siteState, m *Msg) {
+	if m.Proto != ProtoRAAT || m.SrcIP == nil || h.lanNet.Contains(m.SrcIP) {
+		return // never let a remote site impersonate a local address
+	}
+	if h.dd.dup(m.SrcIP, m.SrcPort, m.Payload) {
+		return
+	}
+	var dsts []net.IP
+	if h.cfg.CoreDelivery == "broadcast" {
+		dsts = []net.IP{h.bcast, raatGroup}
+	} else {
+		dsts = h.cores
+	}
+	for _, d := range dsts {
+		if err := h.raw.send(m.SrcIP, m.SrcPort, d, m.DstPort, m.Payload); err != nil {
+			log.Printf("[hub] deliver %s:%d -> %s failed: %v", m.SrcIP, m.SrcPort, d, err)
+			continue
+		}
+		h.delivered.Add(1)
+	}
+	if h.cfg.Debug {
+		log.Printf("[hub] site %s endpoint %s:%d -> core (%d bytes)", s.cfg.Name, m.SrcIP, m.SrcPort, len(m.Payload))
+	}
+}
+
+func (h *Hub) watchdog() {
+	for range time.Tick(10 * time.Second) {
+		for _, s := range h.sites {
+			s.mu.Lock()
+			if s.online && time.Since(s.lastHB) > offlineAfter {
+				s.online = false
+				log.Printf("[hub] site %s agent OFFLINE (no heartbeat for %s)", s.cfg.Name, offlineAfter)
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func siteHas(s Site, proto string) bool {
+	for _, e := range s.Endpoints {
+		if e.Has(proto) {
+			return true
+		}
+	}
+	return false
+}
+
+// --- status API (P1: JSON on localhost; P2 adds the web UI) ---
+
+type siteStatus struct {
+	Name         string          `json:"name"`
+	Agent        string          `json:"agent_addr"`
+	Online       bool            `json:"online"`
+	LastSeenSec  float64         `json:"last_heartbeat_sec"`
+	DiscoveryOut uint64          `json:"core_discovery_sent"`
+	RepliesIn    uint64          `json:"endpoint_packets_received"`
+	Rejected     uint64          `json:"rejected_packets"`
+	Allowed      []Endpoint      `json:"allowed_endpoints"`
+	AgentInfo    json.RawMessage `json:"agent,omitempty"`
+}
+
+func (h *Hub) status() map[string]any {
+	var sites []siteStatus
+	for _, s := range h.sites {
+		s.mu.Lock()
+		ss := siteStatus{
+			Name: s.cfg.Name, Agent: s.addr.String(), Online: s.online,
+			DiscoveryOut: s.discoveryOut.Load(), RepliesIn: s.repliesIn.Load(), Rejected: s.rejected.Load(),
+			Allowed: s.cfg.Endpoints, AgentInfo: s.agentInfo,
+		}
+		if !s.lastHB.IsZero() {
+			ss.LastSeenSec = float64(int(time.Since(s.lastHB).Seconds()*10)) / 10
+		}
+		s.mu.Unlock()
+		sites = append(sites, ss)
+	}
+	return map[string]any{
+		"role": "hub", "version": version, "uptime_sec": int(time.Since(h.started).Seconds()),
+		"cores": h.cfg.CoreIPs, "core_delivery": h.cfg.CoreDelivery,
+		"delivered_to_core": h.delivered.Load(), "sites": sites,
+	}
+}
+
+func (h *Hub) statusServer() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		enc.Encode(h.status())
+	})
+	if err := http.ListenAndServe(h.cfg.StatusListen, mux); err != nil {
+		log.Printf("[hub] status server: %v", err)
+	}
+}
