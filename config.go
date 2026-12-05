@@ -46,6 +46,7 @@ type Config struct {
 	CoreDelivery string   `json:"core_delivery"` // "unicast" (default) or "broadcast"
 	StatusListen string   `json:"status_listen"` // default 127.0.0.1:8099
 	WebListen    string   `json:"web_listen"`    // web admin, default :8080 ("off" disables)
+	HubAddress   string   `json:"hub_address"`   // address agents use to reach the hub (default: hub LAN IP)
 	Sites        []Site   `json:"sites"`
 	// admin_password_hash is read straight from the file at login (see passwd), not kept here.
 

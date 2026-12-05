@@ -1,0 +1,81 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"time"
+)
+
+// Health checks shown on the dashboard. Each finding says what is wrong and what to do.
+
+type finding struct {
+	Level string // "bad" (broken) or "warn" (likely to bite) or "info"
+	Site  string
+	Text  string
+	Fix   string
+}
+
+func (h *Hub) checks() []finding {
+	var out []finding
+	for _, c := range h.cores {
+		if !h.lanNet.Contains(c) {
+			out = append(out, finding{"bad", "", fmt.Sprintf("Roon Core %s is not on the hub's network (%s).", c, h.lanNet),
+				"The hub must run on the same network as the Core: it hands discovery to the Core directly. Fix the Core IP in Settings, or move the hub."})
+		}
+	}
+	if len(h.sites) == 0 {
+		out = append(out, finding{"info", "", "No remote sites yet.", "Add one under Sites, then run the install command on a Linux box at that site."})
+	}
+	nets := map[string]*net.IPNet{"the hub": h.lanNet}
+	for _, s := range h.sites {
+		s.mu.Lock()
+		rep, online, last, skew, rej := s.report, s.online, s.lastHB, s.skew, s.rejected.Load()
+		s.mu.Unlock()
+		name := s.cfg.Name
+		switch {
+		case last.IsZero():
+			out = append(out, finding{"bad", name, name + ": the agent has never connected.",
+				"Install it: Sites → " + name + " → Install / update agent. Check the agent address and that UDP " + portOf(h.cfg.TunnelListen) + " is allowed over the VPN."})
+		case !online:
+			out = append(out, finding{"bad", name, fmt.Sprintf("%s: agent offline (last heard %s).", name, fmtAgo(int(time.Since(last).Seconds()))),
+				"Check that the agent box is on and the VPN is up: systemctl status roon-site-bridge on the agent."})
+		}
+		if rej > 0 && !online {
+			out = append(out, finding{"bad", name, fmt.Sprintf("%s: %d packets failed authentication.", name, rej),
+				"The agent's key doesn't match. Re-run the install command for this site."})
+		}
+		if online && rep.Version != "" && rep.Version != version {
+			out = append(out, finding{"warn", name, fmt.Sprintf("%s: agent is v%s, hub is v%s.", name, rep.Version, version),
+				"Update it: Sites → " + name + " → Install / update agent (the same command updates)."})
+		}
+		if online && (skew > 30*time.Second || skew < -30*time.Second) {
+			out = append(out, finding{"warn", name, fmt.Sprintf("%s: agent clock is off by %s.", name, skew.Round(time.Second)),
+				"Packets are rejected beyond 2 minutes. Enable NTP on the agent (timedatectl set-ntp true)."})
+		}
+		if _, n, err := net.ParseCIDR(rep.LanNet); err == nil {
+			for other, on := range nets {
+				if on.Contains(n.IP) || n.Contains(on.IP) {
+					out = append(out, finding{"bad", name, fmt.Sprintf("%s's network %s overlaps %s's (%s).", name, n, other, on),
+						"Sites must use different subnets to be routed over a VPN. Renumber one of the networks."})
+				}
+			}
+			nets[name] = n
+		}
+		if online {
+			for _, e := range rep.Endpoints {
+				if len(e.IPs) == 0 {
+					out = append(out, finding{"info", name, fmt.Sprintf("%s: %s (%s) isn't on the network right now.", name, e.Name, e.MAC),
+						"Normal if it's off. If it's on, check the MAC (phones: Private Wi‑Fi Address must be Fixed or Off), and that it's on the same network as the agent."})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func portOf(addr string) string {
+	if _, p, err := net.SplitHostPort(addr); err == nil {
+		return p
+	}
+	return addr
+}

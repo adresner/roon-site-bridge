@@ -14,18 +14,22 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
 
-var version = "0.5.0"
+var version = "0.6.2"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `roon-site-bridge %s
 
 usage:
   roon-site-bridge [-config FILE]     run as hub or agent (role comes from the config)
+  roon-site-bridge init [-config FILE]
+                                      first-time hub setup: detects the network and the
+                                      Roon Core, writes the config, prints a password
   roon-site-bridge genkey             print a new random site key
   roon-site-bridge status [ADDR]      show hub status (default 127.0.0.1:8099)
   roon-site-bridge passwd [-config FILE] [-random]
@@ -54,6 +58,8 @@ func main() {
 			os.Exit(printStatus(addr))
 		case "passwd":
 			os.Exit(passwd(os.Args[2:]))
+		case "init":
+			os.Exit(initHub(os.Args[2:]))
 		case "help", "-h", "--help":
 			usage()
 			return
@@ -185,4 +191,69 @@ func passwd(args []string) int {
 	}
 	fmt.Fprintln(os.Stderr, "admin password saved (takes effect immediately, no restart needed)")
 	return 0
+}
+
+// initHub writes a starter hub config: default-route interface, detected Roon Core(s), no
+// sites yet, and a random admin password (printed once).
+func initHub(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	path := fs.String("config", "/opt/roon-site-bridge/config.json", "hub config file to create")
+	iface := fs.String("interface", "", "network interface on the Core's LAN (default: the default-route interface)")
+	fs.Parse(args)
+	if _, err := os.Stat(*path); err == nil {
+		fmt.Fprintf(os.Stderr, "init: %s already exists; not touching it\n", *path)
+		return 1
+	}
+	if *iface == "" {
+		*iface = defaultRouteIface()
+	}
+	ip, n, err := ifaceIPv4(*iface)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init: interface %q: %v (use -interface)\n", *iface, err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "Hub interface %s (%s, network %s). Looking for Roon Cores…\n", *iface, ip, n)
+	cores, _ := detectCores(ip, broadcastAddr(n), 3*time.Second)
+	var ips []string
+	for _, c := range cores {
+		fmt.Fprintf(os.Stderr, "  found %s at %s (Roon %s)\n", c.Name, c.IP, c.Version)
+		ips = append(ips, c.IP)
+	}
+	if len(ips) == 0 {
+		fmt.Fprintln(os.Stderr, "  no Core answered. Is Roon Server running on this network? Set it later in Settings.")
+		ips = []string{"0.0.0.0"}
+	}
+	pw := randomPassword()
+	hash, err := hashPassword(pw)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "init:", err)
+		return 1
+	}
+	cfg := map[string]any{"role": "hub", "interface": *iface, "tunnel_listen": ":9005", "web_listen": ":8080",
+		"core_ips": ips, "core_delivery": "unicast", "sites": []Site{}, "admin_password_hash": hash}
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	os.MkdirAll(filepath.Dir(*path), 0o755)
+	if err := os.WriteFile(*path, append(b, '\n'), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "init:", err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge), then open http://%s:8080\n", *path, ip)
+	fmt.Fprintf(os.Stderr, "Admin password (shown once; change it under Settings):\n")
+	fmt.Println(pw)
+	return 0
+}
+
+// defaultRouteIface reads the interface of the IPv4 default route from /proc/net/route.
+func defaultRouteIface() string {
+	b, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return "eth0"
+	}
+	for _, l := range strings.Split(string(b), "\n")[1:] {
+		f := strings.Fields(l)
+		if len(f) > 2 && f[1] == "00000000" {
+			return f[0]
+		}
+	}
+	return "eth0"
 }

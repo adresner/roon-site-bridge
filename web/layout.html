@@ -12,7 +12,8 @@
     <a class="brand" href="/"><span class="dot"></span>Roon Site Bridge</a>
     {{if .LoggedIn}}
     <nav>
-      <a href="/" {{if eq .Page "dashboard"}}class="on"{{end}}>Sites</a>
+      <a href="/" {{if eq .Page "dashboard"}}class="on"{{end}}>Overview</a>
+      <a href="/sites" {{if eq .Page "sites"}}class="on"{{end}}>Sites</a>
       <a href="/activity" {{if eq .Page "activity"}}class="on"{{end}}>Activity</a>
       <a href="/settings" {{if eq .Page "settings"}}class="on"{{end}}>Settings</a>
       <form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">Sign out</button></form>

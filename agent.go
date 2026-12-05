@@ -534,6 +534,7 @@ func (a *Agent) report() map[string]any {
 	sort.Slice(eps, func(i, j int) bool { return eps[i].Name < eps[j].Name })
 	return map[string]any{
 		"site": a.cfg.Site, "version": version, "lan_ip": a.lanIP.String(),
+		"lan_net": a.lanNet.String(), "interface": a.cfg.Interface,
 		"uptime_sec":        int(time.Since(a.started).Seconds()),
 		"core_discovery_in": a.discIn.Load(),
 		"sent_to_endpoints": a.toEP.Load(),

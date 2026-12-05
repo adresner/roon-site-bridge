@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ type siteState struct {
 	online    bool
 	agentInfo json.RawMessage
 	report    agentReport
+	skew      time.Duration // agent clock minus hub clock (approx., includes one-way delay)
 
 	discoveryOut atomic.Uint64 // Core datagrams sent to this site
 	repliesIn    atomic.Uint64 // endpoint datagrams received from this site
@@ -190,6 +192,7 @@ func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
 	s.mu.Lock()
 	wasOnline := s.online
 	s.lastHB, s.online = time.Now(), true
+	s.skew = m.Time.Sub(time.Now())
 	s.agentInfo = json.RawMessage(m.Payload)
 	var rep agentReport
 	if json.Unmarshal(m.Payload, &rep) == nil {
@@ -418,4 +421,14 @@ func (h *Hub) coreMACFor(ip net.IP) net.HardwareAddr {
 		}
 	}
 	return h.coreMAC[ip.String()]
+}
+
+// restartSoon exits after the current response is sent; systemd (Restart=always) or the
+// container runtime starts the hub again with the saved config.
+func restartSoon(why string) {
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		log.Printf("[hub] restarting: %s", why)
+		os.Exit(0)
+	}()
 }

@@ -1,4 +1,4 @@
-# Roon Site Bridge: design (draft v0.1)
+# Roon Site Bridge: design notes
 
 **Goal:** use one Roon Core from any number of sites over an existing site-to-site VPN.
 Each site shares **only the endpoints you pick** in a web interface. All sites are live
@@ -138,7 +138,8 @@ Auth: a single admin login. By default it listens only on LAN/VPN addresses.
 | **P1** | Hub + agent data plane, **RAAT only**, allow-list in a config file (by MAC), HMAC tunnel | `roonflip` + RoonBroadcastRelay. Office and Cabin live at once. |
 | **P2** ✅ v0.3.0 | Web admin in the hub (sites, shared devices, "seen, not shared" with one-click Share, add by MAC, edit/remove live without restart, activity feed, password). No agent changes needed. | Hand-edited config |
 | **P3** ✅ | Sonos/SSDP (v0.2), AirPlay/mDNS (v0.4.0) | — |
-| **P4** | Packaging, docs, public release (GitHub, Roon community post) | — |
+| **P2b** ✅ v0.6 | Settings page (Core IPs with SOOD auto-detect, interface, hub address, delivery, debug), Sites page (add/edit/remove, key rotation, one-line agent install/update served by the hub with a per-site token), health checks, `init` for first-time hub setup, README | — |
+| **P4** | Release builds (amd64/arm64) + GitHub, Docker image, Roon community post | — |
 
 Rollout: run P1 at **Office first** (the existing relay config is the fallback), then Cabin,
 then retire the old relays.

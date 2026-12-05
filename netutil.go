@@ -96,7 +96,8 @@ func ifaceIPv4(name string) (net.IP, *net.IPNet, error) {
 	}
 	for _, a := range addrs {
 		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
-			return n.IP.To4(), n, nil
+			ip := n.IP.To4()
+			return ip, &net.IPNet{IP: ip.Mask(n.Mask), Mask: n.Mask}, nil // network address, e.g. 10.1.0.0/24
 		}
 	}
 	return nil, nil, fmt.Errorf("%s has no IPv4 address", name)
@@ -311,3 +312,5 @@ func macOf(dev string, ip net.IP) net.HardwareAddr {
 	}
 	return nil
 }
+
+func setBroadcast(fd int) { syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1) }

@@ -112,6 +112,28 @@ tr.paused td.actions { opacity: 1; }
 .pill:not(.good):not(.bad) { background: var(--tag); color: var(--muted); }
 .card { scroll-margin-top: 12px; }
 
+.attention { border-color: var(--bad); }
+.findings { list-style: none; margin: 8px 0 0; padding: 0; }
+.findings li { padding: 8px 12px; border-radius: 8px; margin-bottom: 6px; }
+.findings li.bad { background: var(--bad-bg); }
+.findings li.warn { background: var(--warn-bg); }
+.findings li.info { background: var(--tag); }
+.findings .small { color: var(--fg); opacity: .85; }
+details.site { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
+details.site > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; list-style: none; }
+details.site > summary::before { content: "▸"; color: var(--muted); }
+details.site[open] > summary::before { content: "▾"; }
+.site-body { padding: 4px 0 6px 18px; }
+pre.cmd { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; white-space: pre-wrap;
+  word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; margin: 6px 0; user-select: all; }
+.row-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.row-form label { display: flex; flex-direction: column; gap: 4px; font-weight: 550; flex: 1 1 180px; }
+select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
+details.advanced { border-top: 1px solid var(--line); padding-top: 10px; }
+details.advanced > summary { cursor: pointer; color: var(--muted); font-weight: 550; margin-bottom: 10px; }
+ul.plain { list-style: none; padding: 0; }
+ul.plain li { padding: 4px 0; }
+
 /* Phone: tables become stacked cards */
 @media (max-width: 640px) {
   .card { padding: 14px; }

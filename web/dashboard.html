@@ -1,6 +1,13 @@
 {{define "title"}}Sites · Roon Site Bridge{{end}}
 {{define "content"}}
 {{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
+<div data-live-id="findings">{{if .Findings}}
+<section class="card attention">
+  <h2>Needs attention</h2>
+  <ul class="findings">{{range .Findings}}
+    <li class="{{.Level}}"><strong>{{.Text}}</strong><br><span class="small">{{.Fix}}</span></li>{{end}}
+  </ul>
+</section>{{end}}</div>
 <section class="summary" data-live-id="summary">
   <div><span class="k">Roon Core</span><span class="v">{{join .Cores ", "}}</span></div>
   <div><span class="k">Hub up</span><span class="v">{{.Uptime}}</span></div>
@@ -71,7 +78,7 @@
   </div>
   {{else}}<p class="muted small">Nothing else heard recently. Roon apps and devices show up here while they search for a Core.</p>{{end}}
 
-  <p><a class="btn" href="/device?site={{.Name}}">+ Add a device by MAC</a></p>
+  <p><a class="btn" href="/device?site={{.Name}}">+ Add a device by MAC</a> <a class="btn" href="/sites?show={{.Name}}#s-{{.Name}}">Manage site</a></p>
 </section>
 {{end}}
 

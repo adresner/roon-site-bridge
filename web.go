@@ -29,6 +29,8 @@ type agentReport struct {
 	Site      string       `json:"site"`
 	Version   string       `json:"version"`
 	LanIP     string       `json:"lan_ip"`
+	LanNet    string       `json:"lan_net"`
+	Interface string       `json:"interface"`
 	Uptime    int          `json:"uptime_sec"`
 	Endpoints []epReport   `json:"endpoints"`
 	NotShared []candReport `json:"not_shared"`
@@ -78,7 +80,7 @@ func (h *Hub) webServer() {
 			return false
 		},
 	}
-	for _, page := range []string{"login", "dashboard", "device", "activity", "settings"} {
+	for _, page := range []string{"login", "dashboard", "device", "activity", "settings", "sites"} {
 		w.tmpl[page] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/layout.html", "web/"+page+".html"))
 	}
 	mux := http.NewServeMux()
@@ -106,6 +108,15 @@ func (h *Hub) webServer() {
 	mux.HandleFunc("GET /activity", w.auth(w.activity))
 	mux.HandleFunc("GET /settings", w.auth(w.settings))
 	mux.HandleFunc("POST /settings/password", w.auth(w.passwordPost))
+	mux.HandleFunc("POST /settings/save", w.auth(w.settingsSave))
+	mux.HandleFunc("GET /sites", w.auth(w.sitesPage))
+	mux.HandleFunc("POST /sites/save", w.auth(w.siteSave))
+	mux.HandleFunc("POST /sites/delete", w.auth(w.siteDelete))
+	mux.HandleFunc("POST /sites/rotate", w.auth(w.siteRotate))
+	// Agent installer: no login, a per-site token in the URL (see installToken).
+	mux.HandleFunc("GET /agent/{site}/install.sh", w.agentInstall)
+	mux.HandleFunc("GET /agent/{site}/config.json", w.agentConfig)
+	mux.HandleFunc("GET /agent/{site}/bin", w.agentBinary)
 	mux.HandleFunc("GET /api/status", w.auth(func(rw http.ResponseWriter, r *http.Request, _ *session) {
 		rw.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(rw).Encode(h.status())
@@ -315,6 +326,7 @@ func (w *webUI) dashboard(rw http.ResponseWriter, r *http.Request, s *session) {
 		"Uptime":    strings.TrimSuffix(fmtAgo(int(time.Since(w.h.started).Seconds())), " ago"),
 		"Delivered": w.h.delivered.Load(),
 		"Events":    w.h.events.recent(8),
+		"Findings":  w.h.checks(),
 		"Msg":       r.URL.Query().Get("msg"),
 		"AllProtos": allProtos(),
 	})
@@ -324,16 +336,37 @@ func (w *webUI) activity(rw http.ResponseWriter, r *http.Request, s *session) {
 	w.render(rw, "activity", s, map[string]any{"Events": w.h.events.recent(300)})
 }
 
+type ifaceOpt struct{ Name, Addr string }
+
 func (w *webUI) settings(rw http.ResponseWriter, r *http.Request, s *session) {
-	var sites []map[string]string
-	for _, st := range w.h.sites {
-		sites = append(sites, map[string]string{"Name": st.cfg.Name, "Agent": st.cfg.Agent})
+	var ifs []ifaceOpt
+	if all, err := net.Interfaces(); err == nil {
+		for _, i := range all {
+			if ip, n, err := ifaceIPv4(i.Name); err == nil && !ip.IsLoopback() {
+				ones, _ := n.Mask.Size()
+				ifs = append(ifs, ifaceOpt{i.Name, fmt.Sprintf("%s/%d", ip, ones)})
+			}
+		}
 	}
-	w.render(rw, "settings", s, map[string]any{
-		"Cores": w.h.cfg.CoreIPs, "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
-		"LanIP": w.h.lanIP.String(), "Tunnel": w.h.cfg.TunnelListen, "Sites": sites, "CfgPath": w.h.cfgPath,
+	data := map[string]any{
+		"Cores": strings.Join(w.h.cfg.CoreIPs, ", "), "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
+		"Interfaces": ifs, "LanIP": w.h.lanIP.String(), "LanNet": w.h.lanNet.String(), "Tunnel": portOf(w.h.cfg.TunnelListen),
+		"CfgPath": w.h.cfgPath, "Debug": w.h.cfg.Debug, "WebListen": w.h.cfg.WebListen, "HubAddress": w.h.cfg.HubAddress,
 		"Msg": r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
-	})
+	}
+	if r.URL.Query().Get("detect") == "1" {
+		found, err := detectCores(w.h.lanIP, w.h.bcast, 3*time.Second)
+		data["Detected"], data["Detecting"] = found, true
+		if err != nil {
+			data["Err"] = "Detect failed: " + err.Error()
+		}
+		cur := map[string]bool{}
+		for _, c := range w.h.cfg.CoreIPs {
+			cur[c] = true
+		}
+		data["CurCores"] = cur
+	}
+	w.render(rw, "settings", s, data)
 }
 
 func (w *webUI) passwordPost(rw http.ResponseWriter, r *http.Request, s *session) {

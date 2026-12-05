@@ -1,0 +1,67 @@
+{{define "title"}}Sites · Roon Site Bridge{{end}}
+{{define "content"}}
+{{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+
+<section class="card">
+  <h1>Sites</h1>
+  <p class="muted small">Each remote site runs an <strong>agent</strong> on an always-on Linux box (LXC, VM, Raspberry Pi…) on that site's network.
+  The hub ({{.HubLAN}}) talks to agents over the VPN on UDP {{.TunnelPort}}. Devices to share are picked on the Overview page.</p>
+
+  {{range .Sites}}
+  <details class="site" {{if eq $.Show .Name}}open{{end}} id="s-{{.Name}}">
+    <summary>
+      <strong>{{.Name}}</strong>
+      {{if .Online}}<span class="pill good">online</span>{{else if .Never}}<span class="pill bad">not installed</span>{{else}}<span class="pill bad">offline</span>{{end}}
+      <span class="muted small">agent {{.Agent}}{{if .Version}} · v{{.Version}}{{end}}{{if .LanNet}} · {{.LanNet}}{{end}}{{if .Status}} · {{.Status}}{{end}} · {{.Devices}} device(s)</span>
+    </summary>
+    <div class="site-body">
+      <h3>Install or update the agent</h3>
+      <p class="small">On the agent box at {{.Name}} ({{.Agent}}), as root, run:</p>
+      <pre class="cmd" tabindex="0">{{.Install}}</pre>
+      <p class="hint">No curl on that box? Use wget instead:</p>
+      <pre class="cmd" tabindex="0">{{.InstallWget}}</pre>
+      <p class="hint">It downloads the agent from this hub, detects the network interface, writes the config with this site's key,
+        and installs a systemd service. Re-run it any time to update. The hub serves a <strong>{{$.Arch}}</strong> build.
+        The command contains this site's key, so treat it like a password.</p>
+      {{if and .Version (ne .Version $.HubVersion)}}<p class="warn small">This agent runs v{{.Version}}; the hub is v{{$.HubVersion}}. Run the command above to update.</p>{{end}}
+
+      <h3>Edit</h3>
+      <form method="post" action="/sites/save" class="row-form">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="orig" value="{{.Name}}">
+        <label>Name <input name="name" value="{{.Name}}" required maxlength="32"></label>
+        <label>Agent address <input name="agent" value="{{.Agent}}" required class="mono"></label>
+        <button>Save &amp; restart hub</button>
+      </form>
+
+      <h3>Danger zone</h3>
+      <div class="row">
+        <form method="post" action="/sites/rotate" data-confirm="Make a new key for {{.Name}}? The agent stops working until you re-run its install command.">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="site" value="{{.Name}}">
+          <button class="danger">New key…</button>
+        </form>
+        <form method="post" action="/sites/delete" data-confirm="Remove site {{.Name}} and its {{.Devices}} shared device(s)? This can't be undone here (a config backup is kept).">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="site" value="{{.Name}}">
+          <button class="danger">Remove site…</button>
+        </form>
+      </div>
+    </div>
+  </details>
+  {{else}}
+  <p class="muted">No sites yet. Add the first one below.</p>
+  {{end}}
+</section>
+
+<section class="card narrow">
+  <h2>Add a site</h2>
+  <form method="post" action="/sites/save" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Site name <input name="name" value="{{.FormName}}" required maxlength="32" placeholder="e.g. Cabin"></label>
+    <label>Agent address <input name="agent" value="{{.FormAgent}}" required class="mono" placeholder="e.g. 10.3.0.14">
+      <span class="hint">The IPv4 address of the Linux box that will run the agent at that site. It must be reachable from the hub over your VPN,
+        and that site's network must not overlap the hub's ({{.HubLAN}}). Port {{.TunnelPort}} is used if you don't give one.</span></label>
+    <button class="primary">Add site</button>
+    <p class="hint">Adding a site restarts the hub (a few seconds), then shows the install command for it.</p>
+  </form>
+</section>
+{{end}}

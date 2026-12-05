@@ -19,6 +19,11 @@ import (
 // updateConfigFile rewrites one top-level key of the JSON config file, keeping every other
 // key exactly as it is. The previous file is kept in config-backups/ (last 30).
 func updateConfigFile(path, key string, val any) error {
+	return updateConfigFields(path, map[string]any{key: val})
+}
+
+// updateConfigFields rewrites several top-level keys at once (nil value = remove the key).
+func updateConfigFields(path string, fields map[string]any) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -27,9 +32,11 @@ func updateConfigFile(path, key string, val any) error {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
-	if val == nil {
-		delete(raw, key)
-	} else {
+	for key, val := range fields {
+		if val == nil {
+			delete(raw, key)
+			continue
+		}
 		v, err := json.Marshal(val)
 		if err != nil {
 			return err

@@ -152,3 +152,14 @@ func hasType(t *testing.T, b []byte, typ uint16) bool {
 	}
 	return found
 }
+
+func TestSOODRoundTrip(t *testing.T) {
+	b := soodEncode('R', [][2]string{{"name", "roon-server"}, {"service_id", roonCoreServiceID}})
+	typ, p, ok := soodDecode(b)
+	if !ok || typ != 'R' || p["name"] != "roon-server" || p["service_id"] != roonCoreServiceID {
+		t.Fatalf("got %c %v %v", typ, p, ok)
+	}
+	if _, _, ok := soodDecode(b[:len(b)-3]); ok {
+		t.Fatal("truncated accepted")
+	}
+}

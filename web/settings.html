@@ -2,18 +2,50 @@
 {{define "content"}}
 {{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+
 <section class="card">
-  <h1>Settings</h1>
-  <dl class="kv">
-    <dt>Roon Core</dt><dd class="mono">{{join .Cores ", "}}</dd>
-    <dt>Delivery to Core</dt><dd>{{.Delivery}}</dd>
-    <dt>Hub</dt><dd class="mono">{{.LanIP}} ({{.Interface}}), tunnel {{.Tunnel}}</dd>
-    <dt>Config file</dt><dd class="mono">{{.CfgPath}}</dd>
-  </dl>
-  <h3>Sites</h3>
-  <ul>{{range .Sites}}<li><strong>{{.Name}}</strong> <span class="mono muted">{{.Agent}}</span></li>{{end}}</ul>
-  <p class="muted small">Adding a site or changing the Core is done in the config file for now (needs a new key and an agent install), followed by <code>systemctl restart roon-site-bridge</code>.</p>
+  <div class="card-head"><h1>Roon Core</h1><a class="btn" href="/settings?detect=1">Detect Cores</a></div>
+  {{if .Detecting}}
+    {{if .Detected}}
+    <p class="small">Roon Cores answering on this network ({{.LanNet}}):</p>
+    <ul class="plain">
+      {{range .Detected}}<li><strong>{{.Name}}</strong> <span class="mono">{{.IP}}</span> <span class="muted small">Roon {{.Version}}</span>
+        {{if index $.CurCores .IP}}<span class="pill good">in use</span>{{else}}<span class="muted small">(paste into the box below to use it)</span>{{end}}</li>{{end}}
+    </ul>
+    {{else}}
+    <p class="warn small">No Roon Core answered on {{.LanNet}}. The hub must be on the same network as the Core. Is Roon Server running, and is it on {{.LanNet}}?</p>
+    {{end}}
+  {{end}}
+  <form method="post" action="/settings/save" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Core IP address(es) <input name="cores" value="{{.Cores}}" required class="mono">
+      <span class="hint">Comma-separated. Must be on the hub's network ({{.LanNet}}). The hub forwards only this Core's searches, and hands remote devices only to it.</span></label>
+
+    <label>Hub network interface
+      <select name="interface">{{range .Interfaces}}<option value="{{.Name}}" {{if eq .Name $.Interface}}selected{{end}}>{{.Name}} ({{.Addr}})</option>{{end}}</select>
+      <span class="hint">The interface on the Core's network.</span></label>
+
+    <label>Hub address for agents <input name="hub_address" value="{{.HubAddress}}" class="mono" placeholder="{{.LanIP}} (default)">
+      <span class="hint">How agents at other sites reach this hub over the VPN. Leave empty to use {{.LanIP}}. Agents get it when you (re)run their install command.</span></label>
+
+    <details class="advanced"><summary>Advanced</summary>
+      <div class="stack">
+        <label>Delivery to the Core
+          <select name="delivery">
+            <option value="unicast" {{if eq .Delivery "unicast"}}selected{{end}}>Unicast to the Core only (recommended)</option>
+            <option value="broadcast" {{if eq .Delivery "broadcast"}}selected{{end}}>Broadcast on the Core's LAN (shares remote devices with every app there)</option>
+          </select></label>
+        <label>Web admin address <input name="web_listen" value="{{.WebListen}}" class="mono">
+          <span class="hint">e.g. :8080 for all interfaces, or 10.1.0.20:8080. "off" disables the web admin (careful).</span></label>
+        <label class="check"><input type="checkbox" name="debug" {{if .Debug}}checked{{end}}>
+          <span>Debug logging <span class="hint">(every forwarded packet in the journal; noisy)</span></span></label>
+        <p class="hint">Tunnel port: UDP {{.Tunnel}} (change in the config file; every agent must be reinstalled afterwards). Config file: <span class="mono">{{.CfgPath}}</span></p>
+      </div>
+    </details>
+    <div><button class="primary">Save &amp; restart hub</button> <span class="hint">Takes a few seconds; you stay signed in.</span></div>
+  </form>
 </section>
+
 <section class="card narrow">
   <h2>Change admin password</h2>
   <form method="post" action="/settings/password" class="stack">
@@ -22,6 +54,7 @@
     <label>New password <input type="password" name="new" autocomplete="new-password" minlength="8" required></label>
     <label>New password again <input type="password" name="new2" autocomplete="new-password" minlength="8" required></label>
     <button class="primary">Change password</button>
+    <p class="hint">Changing the password signs out every browser. Forgot it? On the hub: <span class="mono">roon-site-bridge passwd</span></p>
   </form>
 </section>
 {{end}}
