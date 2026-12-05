@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var version = "0.8.0"
+var version = "0.8.1"
 
 var hub *Hub
 

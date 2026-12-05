@@ -24,7 +24,8 @@
       <p class="hint">It downloads the agent from this hub, detects the network interface, writes the config with this site's key,
         and installs a systemd service. Re-run it any time to update. The hub serves a <strong>{{$.Arch}}</strong> build.
         The command contains this site's key, so treat it like a password.</p>
-      {{if and .Version (ne .Version $.HubVersion)}}<p class="warn small">This agent runs v{{.Version}}; the hub is v{{$.HubVersion}}. Run the command above to update.</p>{{end}}
+      {{if .Outdated}}<p class="warn small">This agent runs v{{.Version}}; this hub needs at least v{{$.MinAgent}}. Run the command above to update.</p>
+      {{else if and .Version (ne .Version $.HubVersion)}}<p class="hint">Agent v{{.Version}}, hub v{{$.HubVersion}}: no agent update needed (the newer hub changes don't affect agents). Updating anyway is harmless.</p>{{end}}
 
       <h3>Edit</h3>
       <form method="post" action="/sites/save" class="row-form">

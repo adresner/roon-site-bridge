@@ -243,3 +243,14 @@ func TestMatchRemote(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionLess(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		less bool
+	}{{"0.7.0", "0.7.1", true}, {"0.7.1", "0.7.1", false}, {"0.8.0", "0.7.1", false}, {"0.9.9", "0.10.0", true}, {"1.0", "0.99.9", false}} {
+		if versionLess(c.a, c.b) != c.less {
+			t.Errorf("%s < %s should be %v", c.a, c.b, c.less)
+		}
+	}
+}

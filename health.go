@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -54,8 +56,8 @@ func (h *Hub) checks() []finding {
 			out = append(out, finding{"bad", name, fmt.Sprintf("%s: %d packets failed authentication.", name, rej),
 				"The agent's key doesn't match. Re-run the install command for this site."})
 		}
-		if online && rep.Version != "" && rep.Version != version {
-			out = append(out, finding{"warn", name, fmt.Sprintf("%s: agent is v%s, hub is v%s.", name, rep.Version, version),
+		if online && rep.Version != "" && versionLess(rep.Version, minAgentVersion) {
+			out = append(out, finding{"warn", name, fmt.Sprintf("%s: agent is v%s; this hub needs at least v%s.", name, rep.Version, minAgentVersion),
 				"Update it: Sites → " + name + " → Install / update agent (the same command updates)."})
 		}
 		if online && (skew > 30*time.Second || skew < -30*time.Second) {
@@ -71,14 +73,6 @@ func (h *Hub) checks() []finding {
 			}
 			nets[name] = n
 		}
-		if online {
-			for _, e := range rep.Endpoints {
-				if len(e.IPs) == 0 {
-					out = append(out, finding{"info", name, fmt.Sprintf("%s: %s (%s) isn't on the network right now.", name, e.Name, e.MAC),
-						"Normal if it's off. If it's on, check the MAC (phones: Private Wi‑Fi Address must be Fixed or Off), and that it's on the same network as the agent."})
-				}
-			}
-		}
 	}
 	return out
 }
@@ -88,4 +82,26 @@ func portOf(addr string) string {
 		return p
 	}
 	return addr
+}
+
+// minAgentVersion is the oldest agent this hub works fully with. Bump it only when agent
+// behaviour changes (not for hub-only releases), so the "update" warning means something.
+const minAgentVersion = "0.7.1"
+
+// versionLess compares dotted versions numerically ("0.10.0" > "0.9.3").
+func versionLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }

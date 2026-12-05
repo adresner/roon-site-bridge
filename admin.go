@@ -155,7 +155,7 @@ func (h *Hub) installCommandWget(s *siteState) string {
 
 type siteRow struct {
 	Name, Agent, Status, Version, LanNet, Clock, Install, InstallWget string
-	Online, Never                                                     bool
+	Online, Never, Outdated                                           bool
 	Devices                                                           int
 }
 
@@ -171,6 +171,7 @@ func (w *webUI) sitesPage(rw http.ResponseWriter, r *http.Request, s *session) {
 		}
 		st.mu.Unlock()
 		row.Install, row.InstallWget = w.h.installCommand(st), w.h.installCommandWget(st)
+		row.Outdated = row.Version != "" && versionLess(row.Version, minAgentVersion)
 		rows = append(rows, row)
 	}
 	q := r.URL.Query()
