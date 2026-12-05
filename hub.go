@@ -259,10 +259,13 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 		for _, c := range h.cores {
 			mac := h.coreMACFor(c)
 			var err error
+			// Sender = the hub's own LAN address. Roon (like RFC 6762 §11 suggests) only trusts
+			// address records from an on-link sender; the records inside still give the
+			// remote device's own IP, which is what Roon connects to.
 			if mac != nil {
-				err = h.l2.send(mac, m.SrcIP, m.SrcPort, p.Group, uint16(p.Port), m.Payload)
+				err = h.l2.send(mac, h.lanIP, uint16(p.Port), p.Group, uint16(p.Port), m.Payload)
 			} else {
-				err = h.raw.send(m.SrcIP, m.SrcPort, c, m.DstPort, m.Payload) // fallback
+				err = h.raw.send(h.lanIP, uint16(p.Port), c, uint16(p.Port), m.Payload) // fallback
 			}
 			if err != nil {
 				log.Printf("[hub] deliver %s %s:%d -> %s failed: %v", p.Name, m.SrcIP, m.SrcPort, c, err)
