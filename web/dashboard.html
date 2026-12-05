@@ -1,14 +1,14 @@
 {{define "title"}}Sites · Roon Site Bridge{{end}}
 {{define "content"}}
 {{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
-<section class="summary">
+<section class="summary" data-live-id="summary">
   <div><span class="k">Roon Core</span><span class="v">{{join .Cores ", "}}</span></div>
   <div><span class="k">Hub up</span><span class="v">{{.Uptime}}</span></div>
   <div><span class="k">Delivered to Core</span><span class="v">{{.Delivered}}</span></div>
 </section>
 
 {{range .Sites}}{{$site := .Name}}
-<section class="card">
+<section class="card" data-live-id="site-{{.Name}}">
   <div class="card-head">
     <h2>{{.Name}}</h2>
     {{if .Online}}<span class="pill good">online</span>{{else}}<span class="pill bad">offline</span>{{end}}
@@ -62,17 +62,8 @@
 
 <section class="card">
   <div class="card-head"><h2>Recent activity</h2><a class="small" href="/activity">all →</a></div>
-  <ul class="events">
+  <ul class="events" data-live-id="events">
   {{range .Events}}<li><span class="mono muted">{{clock .Time}}</span> {{.Text}}</li>{{else}}<li class="muted">Nothing yet.</li>{{end}}
   </ul>
 </section>
-<script>
-// Refresh live numbers every 15 s, but never while you're typing or the tab is hidden.
-setInterval(function () {
-  if (document.hidden) return;
-  var a = document.activeElement;
-  if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT")) return;
-  location.replace(location.pathname);
-}, 15000);
-</script>
 {{end}}

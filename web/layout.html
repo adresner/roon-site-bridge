@@ -6,7 +6,7 @@
 <title>{{block "title" .}}Roon Site Bridge{{end}}</title>
 <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body{{if .Live}} data-live{{end}}>
 <header class="top">
   <div class="wrap top-in">
     <a class="brand" href="/"><span class="dot"></span>Roon Site Bridge</a>
@@ -21,8 +21,14 @@
   </div>
 </header>
 <main class="wrap">
+{{if .Live}}<div class="livebar">
+  <button type="button" id="live-toggle" class="live-toggle on" hidden>Live</button>
+  <span id="live-age" class="muted small"></span>
+  <span id="live-note" class="err-text small" hidden>Signed out — <a href="/login">sign in again</a>.</span>
+</div>{{end}}
 {{template "content" .}}
 </main>
+<script src="/app.js" defer></script>
 <footer class="wrap foot">Roon Site Bridge {{.Version}} · MIT · not affiliated with Roon Labs</footer>
 </body>
 </html>

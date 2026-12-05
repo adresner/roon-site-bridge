@@ -26,7 +26,7 @@
     </div>
   </form>
   {{if .Edit}}
-  <form method="post" action="/device/delete" class="danger-zone" onsubmit="return confirm('Stop sharing {{.Name}}? The Core will stop seeing it once Roon notices.');">
+  <form method="post" action="/device/delete" class="danger-zone" data-confirm="Stop sharing {{.Name}}? The Core will stop seeing it once Roon notices.">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <input type="hidden" name="site" value="{{.Site}}">
     <input type="hidden" name="mac" value="{{.OrigMAC}}">

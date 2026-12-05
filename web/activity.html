@@ -2,7 +2,7 @@
 {{define "content"}}
 <section class="card">
   <div class="card-head"><h1>Activity</h1><span class="muted small">newest first · repeats shown at most once a minute · since the hub started</span></div>
-  <ul class="events">
+  <ul class="events" data-live-id="events">
   {{range .Events}}<li><span class="mono muted">{{clock .Time}}</span>{{if .Site}} <span class="tag site">{{.Site}}</span>{{end}} {{.Text}}</li>{{else}}<li class="muted">Nothing yet.</li>{{end}}
   </ul>
 </section>

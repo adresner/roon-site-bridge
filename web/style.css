@@ -89,6 +89,13 @@ label.check input { margin-top: 4px; }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 .foot { color: var(--muted); font-size: .8rem; padding: 8px 16px 28px; }
 
+.livebar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -6px 0 12px; min-height: 30px; }
+.live-toggle { font-size: .8rem; font-weight: 600; padding: 3px 10px 3px 22px; border-radius: 99px; position: relative; }
+.live-toggle::before { content: ""; position: absolute; left: 9px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--muted); }
+.live-toggle.on { color: var(--good); border-color: var(--good); background: var(--good-bg); }
+.live-toggle.on::before { background: var(--good); }
+body.stale #live-age::after { content: " · can't reach hub"; color: var(--bad); }
+
 /* Phone: tables become stacked cards */
 @media (max-width: 640px) {
   .card { padding: 14px; }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
@@ -13,12 +15,13 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-//go:embed web/*.html web/style.css
+//go:embed web/*.html web/style.css web/app.js
 var webFS embed.FS
 
 // agentReport is what an agent sends in its heartbeat (see Agent.report).
@@ -42,11 +45,10 @@ type session struct {
 }
 
 type webUI struct {
-	h        *Hub
-	tmpl     map[string]*template.Template
-	mu       sync.Mutex
-	sessions map[string]*session
-	fails    map[string]int // failed logins per client IP (reset on success)
+	h     *Hub
+	tmpl  map[string]*template.Template
+	mu    sync.Mutex
+	fails map[string]int // failed logins per client IP (reset on success)
 }
 
 func randHex(n int) string {
@@ -59,7 +61,7 @@ func (h *Hub) webServer() {
 	if strings.EqualFold(h.cfg.WebListen, "off") {
 		return
 	}
-	w := &webUI{h: h, sessions: map[string]*session{}, fails: map[string]int{}, tmpl: map[string]*template.Template{}}
+	w := &webUI{h: h, fails: map[string]int{}, tmpl: map[string]*template.Template{}}
 	h.web = w
 	funcs := template.FuncMap{
 		"ago":   fmtAgo,
@@ -84,6 +86,12 @@ func (h *Hub) webServer() {
 		rw.Header().Set("Content-Type", "text/css; charset=utf-8")
 		rw.Header().Set("Cache-Control", "max-age=300")
 		b, _ := webFS.ReadFile("web/style.css")
+		rw.Write(b)
+	})
+	mux.HandleFunc("GET /app.js", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		rw.Header().Set("Cache-Control", "max-age=300")
+		b, _ := webFS.ReadFile("web/app.js")
 		rw.Write(b)
 	})
 	mux.HandleFunc("GET /login", w.loginPage)
@@ -124,7 +132,7 @@ func secHeaders(next http.Handler) http.Handler {
 		hd.Set("X-Frame-Options", "DENY")
 		hd.Set("X-Content-Type-Options", "nosniff")
 		hd.Set("Referrer-Policy", "same-origin")
-		hd.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+		hd.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(rw, r)
 	})
 }
@@ -133,16 +141,9 @@ func secHeaders(next http.Handler) http.Handler {
 
 func (w *webUI) auth(next func(http.ResponseWriter, *http.Request, *session)) http.HandlerFunc {
 	return func(rw http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(sessionCookie)
 		var s *session
-		if err == nil {
-			w.mu.Lock()
-			s = w.sessions[c.Value]
-			if s != nil && time.Now().After(s.expires) {
-				delete(w.sessions, c.Value)
-				s = nil
-			}
-			w.mu.Unlock()
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			s = w.checkToken(c.Value)
 		}
 		if s == nil {
 			if r.Method == http.MethodGet {
@@ -191,23 +192,55 @@ func (w *webUI) loginPost(rw http.ResponseWriter, r *http.Request) {
 		http.Redirect(rw, r, "/login?e=1", http.StatusSeeOther)
 		return
 	}
-	tok := randHex(32)
 	w.mu.Lock()
 	delete(w.fails, ip)
-	w.sessions[tok] = &session{csrf: randHex(16), expires: time.Now().Add(sessionTTL)}
 	w.mu.Unlock()
-	http.SetCookie(rw, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
+	// Lax, not Strict: Strict drops the cookie when the admin is opened from a link in another
+	// app, which looks like being signed out. Every POST also needs the CSRF token.
+	http.SetCookie(rw, &http.Cookie{Name: sessionCookie, Value: w.newToken(stored), Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, MaxAge: int(sessionTTL.Seconds())})
 	w.h.events.add("", "Admin signed in from %s", ip)
 	http.Redirect(rw, r, "/", http.StatusSeeOther)
 }
 
-func (w *webUI) logout(rw http.ResponseWriter, r *http.Request, _ *session) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		w.mu.Lock()
-		delete(w.sessions, c.Value)
-		w.mu.Unlock()
+// Sessions are signed tokens, not server memory, so they survive hub restarts.
+// token = "<expiry unix>.<nonce>.<hmac>", keyed by the current password hash: changing the
+// password signs out every browser.
+func sessionKey(pwHash string) []byte {
+	k := sha256.Sum256([]byte("rsb-session-v1\x00" + pwHash))
+	return k[:]
+}
+
+func (w *webUI) newToken(pwHash string) string {
+	body := fmt.Sprintf("%d.%s", time.Now().Add(sessionTTL).Unix(), randHex(12))
+	m := hmac.New(sha256.New, sessionKey(pwHash))
+	m.Write([]byte(body))
+	return body + "." + hex.EncodeToString(m.Sum(nil))
+}
+
+func (w *webUI) checkToken(tok string) *session {
+	pwHash := readPasswordHash(w.h.cfgPath)
+	i := strings.LastIndexByte(tok, '.')
+	if pwHash == "" || i < 0 {
+		return nil
 	}
+	body, sig := tok[:i], tok[i+1:]
+	key := sessionKey(pwHash)
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(body))
+	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(m.Sum(nil))), []byte(sig)) != 1 {
+		return nil
+	}
+	exp, err := strconv.ParseInt(strings.SplitN(body, ".", 2)[0], 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return nil
+	}
+	c := hmac.New(sha256.New, key)
+	c.Write([]byte("csrf\x00" + tok))
+	return &session{csrf: hex.EncodeToString(c.Sum(nil))[:32], expires: time.Unix(exp, 0)}
+}
+
+func (w *webUI) logout(rw http.ResponseWriter, r *http.Request, _ *session) {
 	http.SetCookie(rw, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
 	http.Redirect(rw, r, "/login", http.StatusSeeOther)
 }
@@ -523,6 +556,7 @@ func (w *webUI) render(rw http.ResponseWriter, page string, s *session, data map
 		data = map[string]any{}
 	}
 	data["Page"] = page
+	data["Live"] = page == "dashboard" || page == "activity"
 	data["Version"] = version
 	if s != nil {
 		data["CSRF"] = s.csrf
