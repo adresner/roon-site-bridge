@@ -60,6 +60,30 @@ func joinGroup(c *net.UDPConn, group, ifaceIP net.IP) error {
 	return serr
 }
 
+// multicastOut makes multicast sent on c leave via ifaceIP and stay on the local link (TTL 1).
+func multicastOut(c *net.UDPConn, ifaceIP net.IP) error {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	err = raw.Control(func(fd uintptr) {
+		var ifa [4]byte
+		copy(ifa[:], ifaceIP.To4())
+		if serr = syscall.SetsockoptInet4Addr(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, ifa); serr != nil {
+			return
+		}
+		if serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, 1); serr != nil {
+			return
+		}
+		serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_LOOP, 0)
+	})
+	if err != nil {
+		return err
+	}
+	return serr
+}
+
 // ifaceIPv4 returns the interface's first IPv4 address and subnet.
 func ifaceIPv4(name string) (net.IP, *net.IPNet, error) {
 	ifi, err := net.InterfaceByName(name)

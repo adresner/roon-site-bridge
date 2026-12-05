@@ -203,12 +203,22 @@ func (a *Agent) deliverToEndpoints(m *Msg) {
 	}
 	out := a.ls[p.ID]
 	if p.ID == ProtoSSDP {
+		// Sonos (firmware 98.x) ignores an M-SEARCH sent to its own address and answers only
+		// one sent to the SSDP group. So ask the group from a private socket, and forward only
+		// answers from allowed speakers (readSession filters). A search advertises nothing, so
+		// no Core-site device becomes visible on this LAN.
 		s, err := a.session(m.SrcIP, m.SrcPort)
 		if err != nil {
 			a.logf("ssdp session: %v", err)
 			return
 		}
-		out = s.conn
+		if _, err := s.conn.WriteToUDP(m.Payload, &net.UDPAddr{IP: p.Group, Port: p.Port}); err == nil {
+			a.toEP.Add(1)
+		}
+		if a.cfg.Debug {
+			a.logf("%s core %s:%d -> group %s (%d bytes, answers filtered to %d allowed)", p.Name, m.SrcIP, m.SrcPort, p.Group, len(m.Payload), len(dst))
+		}
+		return
 	}
 	for _, t := range dst {
 		if _, err := out.WriteToUDP(m.Payload, &net.UDPAddr{IP: t.ip, Port: int(m.DstPort)}); err == nil {
@@ -230,6 +240,10 @@ func (a *Agent) session(coreIP net.IP, corePort uint16) (*ssdpSession, error) {
 	}
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: a.lanIP})
 	if err != nil {
+		return nil, err
+	}
+	if err := multicastOut(c, a.lanIP); err != nil {
+		c.Close()
 		return nil, err
 	}
 	s := &ssdpSession{conn: c, coreIP: coreIP, corePort: corePort, expires: time.Now().Add(15 * time.Second)}

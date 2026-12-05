@@ -1,3 +1,4 @@
 config.json
 dist/
 /roon-site-bridge
+config.json.bak-*
