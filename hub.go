@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -38,17 +39,18 @@ type Hub struct {
 	sites  []*siteState
 	byIP   map[string]*siteState
 
-	tun  *net.UDPConn
-	raat *net.UDPConn
-	raw  *rawSender
-	dd   *dedup
+	tun *net.UDPConn
+	ls  map[byte]*net.UDPConn // discovery listeners by protocol
+	raw *rawSender
+	dd  *dedup
 
 	delivered atomic.Uint64 // datagrams handed to the Core
 	started   time.Time
 }
 
 func NewHub(cfg *Config) (*Hub, error) {
-	h := &Hub{cfg: cfg, coreOK: map[string]bool{}, byIP: map[string]*siteState{}, dd: newDedup(250 * time.Millisecond), started: time.Now()}
+	h := &Hub{cfg: cfg, coreOK: map[string]bool{}, byIP: map[string]*siteState{}, ls: map[byte]*net.UDPConn{},
+		dd: newDedup(250 * time.Millisecond), started: time.Now()}
 	var err error
 	if h.lanIP, h.lanNet, err = ifaceIPv4(cfg.Interface); err != nil {
 		return nil, err
@@ -76,11 +78,15 @@ func NewHub(cfg *Config) (*Hub, error) {
 	if h.tun, err = net.ListenUDP("udp4", tunAddr); err != nil {
 		return nil, fmt.Errorf("tunnel listen: %w", err)
 	}
-	if h.raat, err = listenShared(PortRAAT); err != nil {
-		return nil, fmt.Errorf("raat listen: %w", err)
-	}
-	if err := joinGroup(h.raat, raatGroup, h.lanIP); err != nil {
-		return nil, fmt.Errorf("join %s: %w", raatGroup, err)
+	for _, p := range protocols {
+		c, err := listenShared(p.Port)
+		if err != nil {
+			return nil, fmt.Errorf("%s listen :%d: %w", p.Name, p.Port, err)
+		}
+		if err := joinGroup(c, p.Group, h.lanIP); err != nil {
+			return nil, fmt.Errorf("%s join %s: %w", p.Name, p.Group, err)
+		}
+		h.ls[p.ID] = c
 	}
 	return h, nil
 }
@@ -93,33 +99,46 @@ func (h *Hub) Run() {
 	}
 	go h.statusServer()
 	go h.watchdog()
-	go h.raatLoop()
+	for i := range protocols {
+		go h.captureLoop(&protocols[i])
+	}
 	h.tunnelLoop()
 }
 
-// raatLoop: discovery from the Core on the hub LAN -> every site that shares RAAT endpoints.
-func (h *Hub) raatLoop() {
+// captureLoop: discovery sent by the Core on the hub LAN -> every site sharing endpoints of that protocol.
+func (h *Hub) captureLoop(p *protoDef) {
+	c := h.ls[p.ID]
 	buf := make([]byte, 65535)
 	for {
-		n, src, err := h.raat.ReadFromUDP(buf)
+		n, src, err := c.ReadFromUDP(buf)
 		if err != nil {
-			log.Fatalf("[hub] raat read: %v", err)
+			log.Fatalf("[hub] %s read: %v", p.Name, err)
 		}
 		ip := src.IP.To4()
-		if !h.coreOK[ip.String()] || h.dd.dup(ip, uint16(src.Port), buf[:n]) {
+		if !h.coreOK[ip.String()] {
 			continue
 		}
 		pkt := buf[:n]
+		// For SSDP only the Core's searches matter; its own NOTIFY adverts stay home.
+		if p.ID == ProtoSSDP && !bytes.HasPrefix(pkt, []byte("M-SEARCH")) {
+			continue
+		}
+		if h.dd.dup(ip, uint16(src.Port), pkt) {
+			continue
+		}
 		for _, s := range h.sites {
-			if !siteHas(s.cfg, "raat") {
+			if !siteHas(s.cfg, p.Name) {
 				continue
 			}
-			m := &Msg{Type: TypeDiscovery, Proto: ProtoRAAT, SrcIP: ip, SrcPort: uint16(src.Port), DstPort: PortRAAT, Payload: pkt}
-			if _, err := h.tun.WriteToUDP(Encode(s.key, m), s.addr); err == nil {
+			m := &Msg{Type: TypeDiscovery, Proto: p.ID, SrcIP: ip, SrcPort: uint16(src.Port), DstPort: uint16(p.Port), Payload: pkt}
+			s.mu.Lock()
+			addr := s.addr
+			s.mu.Unlock()
+			if _, err := h.tun.WriteToUDP(Encode(s.key, m), addr); err == nil {
 				s.discoveryOut.Add(1)
 			}
 			if h.cfg.Debug {
-				log.Printf("[hub] core %s:%d -> site %s (%d bytes)", ip, src.Port, s.cfg.Name, n)
+				log.Printf("[hub] %s core %s:%d -> site %s (%d bytes)", p.Name, ip, src.Port, s.cfg.Name, n)
 			}
 		}
 	}
@@ -167,28 +186,31 @@ func (h *Hub) onHeartbeat(s *siteState, src *net.UDPAddr, m *Msg) {
 	h.tun.WriteToUDP(Encode(s.key, &Msg{Type: TypeConfig, Payload: cfg}), src)
 }
 
+// deliverToCore hands an endpoint's datagram to the Core with the endpoint's own address
+// as the source, so the Core answers / connects to the endpoint directly over the VPN.
 func (h *Hub) deliverToCore(s *siteState, m *Msg) {
-	if m.Proto != ProtoRAAT || m.SrcIP == nil || h.lanNet.Contains(m.SrcIP) {
-		return // never let a remote site impersonate a local address
+	p := protoByID(m.Proto)
+	if p == nil || m.SrcIP == nil || h.lanNet.Contains(m.SrcIP) {
+		return // unknown protocol, or a remote site trying to impersonate a local address
 	}
 	if h.dd.dup(m.SrcIP, m.SrcPort, m.Payload) {
 		return
 	}
 	var dsts []net.IP
 	if h.cfg.CoreDelivery == "broadcast" {
-		dsts = []net.IP{h.bcast, raatGroup}
+		dsts = []net.IP{h.bcast, p.Group}
 	} else {
 		dsts = h.cores
 	}
 	for _, d := range dsts {
 		if err := h.raw.send(m.SrcIP, m.SrcPort, d, m.DstPort, m.Payload); err != nil {
-			log.Printf("[hub] deliver %s:%d -> %s failed: %v", m.SrcIP, m.SrcPort, d, err)
+			log.Printf("[hub] deliver %s %s:%d -> %s failed: %v", p.Name, m.SrcIP, m.SrcPort, d, err)
 			continue
 		}
 		h.delivered.Add(1)
 	}
 	if h.cfg.Debug {
-		log.Printf("[hub] site %s endpoint %s:%d -> core (%d bytes)", s.cfg.Name, m.SrcIP, m.SrcPort, len(m.Payload))
+		log.Printf("[hub] %s site %s endpoint %s:%d -> core :%d (%d bytes)", p.Name, s.cfg.Name, m.SrcIP, m.SrcPort, m.DstPort, len(m.Payload))
 	}
 }
 

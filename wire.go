@@ -32,8 +32,39 @@ const (
 	TypeHeartbeat = 4 // agent -> hub: status (JSON)
 
 	ProtoRAAT = 1
-	PortRAAT  = 9003
+	ProtoSSDP = 2
 )
+
+// protoDef describes a discovery protocol the bridge can carry.
+type protoDef struct {
+	ID    byte
+	Name  string // name used in config "protocols"
+	Port  int
+	Group net.IP // multicast group the discovery traffic uses
+}
+
+var protocols = []protoDef{
+	{ID: ProtoRAAT, Name: "raat", Port: 9003, Group: net.IPv4(239, 255, 90, 90).To4()},    // Roon Ready / SOOD
+	{ID: ProtoSSDP, Name: "sonos", Port: 1900, Group: net.IPv4(239, 255, 255, 250).To4()}, // Sonos via SSDP
+}
+
+func protoByID(id byte) *protoDef {
+	for i := range protocols {
+		if protocols[i].ID == id {
+			return &protocols[i]
+		}
+	}
+	return nil
+}
+
+func validProto(name string) bool {
+	for _, p := range protocols {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	errShort = errors.New("short or foreign packet")

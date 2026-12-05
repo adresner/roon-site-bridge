@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,8 +15,26 @@ import (
 
 type epState struct {
 	Endpoint
-	IP       net.IP
+	IPs      []net.IP // bonded Sonos speakers can share one MAC across several IPs
 	LastSeen time.Time
+}
+
+// candidate is a Roon-relevant device seen on the LAN that is NOT shared.
+// Reported to the hub so the user can pick devices to add.
+type candidate struct {
+	IP, MAC, Proto, Hint string
+	Count                int
+	Last                 time.Time
+	poked                bool
+}
+
+// ssdpSession relays one Core M-SEARCH: queries go out from a private socket and
+// the answers are sent back to the Core's own source port.
+type ssdpSession struct {
+	conn     *net.UDPConn
+	coreIP   net.IP
+	corePort uint16
+	expires  time.Time
 }
 
 type Agent struct {
@@ -23,13 +44,16 @@ type Agent struct {
 	lanIP  net.IP
 	lanNet *net.IPNet
 
-	tun  *net.UDPConn
-	raat *net.UDPConn
-	dd   *dedup
+	tun *net.UDPConn
+	ls  map[byte]*net.UDPConn
+	dd  *dedup
 
 	mu        sync.Mutex
 	eps       map[string]*epState // by MAC
 	byIP      map[string]*epState
+	macByIP   map[string]string
+	cands     map[string]*candidate // by IP
+	sessions  map[string]*ssdpSession
 	gotConfig bool
 	lastHubRx time.Time
 	lastARP   time.Time
@@ -42,7 +66,9 @@ type Agent struct {
 }
 
 func NewAgent(cfg *Config) (*Agent, error) {
-	a := &Agent{cfg: cfg, eps: map[string]*epState{}, byIP: map[string]*epState{}, dd: newDedup(250 * time.Millisecond), started: time.Now()}
+	a := &Agent{cfg: cfg, eps: map[string]*epState{}, byIP: map[string]*epState{}, macByIP: map[string]string{},
+		cands: map[string]*candidate{}, sessions: map[string]*ssdpSession{}, ls: map[byte]*net.UDPConn{},
+		dd: newDedup(250 * time.Millisecond), started: time.Now()}
 	a.key, _ = parseKey(cfg.Key)
 	var err error
 	if a.hub, err = net.ResolveUDPAddr("udp4", cfg.Hub); err != nil {
@@ -58,11 +84,15 @@ func NewAgent(cfg *Config) (*Agent, error) {
 	if a.tun, err = net.ListenUDP("udp4", tunAddr); err != nil {
 		return nil, fmt.Errorf("tunnel listen: %w", err)
 	}
-	if a.raat, err = listenShared(PortRAAT); err != nil {
-		return nil, fmt.Errorf("raat listen: %w", err)
-	}
-	if err := joinGroup(a.raat, raatGroup, a.lanIP); err != nil {
-		return nil, fmt.Errorf("join %s: %w", raatGroup, err)
+	for _, p := range protocols {
+		c, err := listenShared(p.Port)
+		if err != nil {
+			return nil, fmt.Errorf("%s listen :%d: %w", p.Name, p.Port, err)
+		}
+		if err := joinGroup(c, p.Group, a.lanIP); err != nil {
+			return nil, fmt.Errorf("%s join %s: %w", p.Name, p.Group, err)
+		}
+		a.ls[p.ID] = c
 	}
 	return a, nil
 }
@@ -75,36 +105,48 @@ func (a *Agent) Run() {
 	a.logf("%s on %s (%s), hub %s, tunnel %s", version, a.cfg.Interface, a.lanNet, a.hub, a.cfg.TunnelListen)
 	go a.heartbeatLoop()
 	go a.resolveLoop()
-	go a.raatLoop()
+	for i := range protocols {
+		go a.listenLoop(&protocols[i])
+	}
 	a.tunnelLoop()
 }
 
-// raatLoop: discovery from allowed endpoints on the LAN -> hub -> Core.
-func (a *Agent) raatLoop() {
+// listenLoop: discovery from allowed endpoints on the LAN -> hub -> Core.
+// Everything else is only noted as a candidate; nothing is ever re-broadcast.
+func (a *Agent) listenLoop(p *protoDef) {
+	c := a.ls[p.ID]
 	buf := make([]byte, 65535)
 	for {
-		n, src, err := a.raat.ReadFromUDP(buf)
+		n, src, err := c.ReadFromUDP(buf)
 		if err != nil {
-			log.Fatalf("[agent] raat read: %v", err)
+			log.Fatalf("[agent] %s read: %v", p.Name, err)
 		}
 		ip := src.IP.To4()
 		if ip.Equal(a.lanIP) {
 			continue
 		}
 		ep := a.lookupIP(ip)
-		if ep == nil || !ep.Has("raat") || a.dd.dup(ip, uint16(src.Port), buf[:n]) {
+		if ep == nil || !ep.Has(p.Name) {
+			a.noteCandidate(p, ip, buf[:n])
 			continue
 		}
-		a.mu.Lock()
-		ep.LastSeen = time.Now()
-		a.mu.Unlock()
-		m := &Msg{Type: TypeReply, Proto: ProtoRAAT, SrcIP: ip, SrcPort: uint16(src.Port), DstPort: PortRAAT, Payload: buf[:n]}
-		if _, err := a.tun.WriteToUDP(Encode(a.key, m), a.hub); err == nil {
-			a.repliesTx.Add(1)
+		if a.dd.dup(ip, uint16(src.Port), buf[:n]) {
+			continue
 		}
-		if a.cfg.Debug {
-			a.logf("endpoint %s %s:%d -> hub (%d bytes)", ep.Name, ip, src.Port, n)
-		}
+		a.forward(ep, p, ip, uint16(src.Port), uint16(p.Port), buf[:n])
+	}
+}
+
+func (a *Agent) forward(ep *epState, p *protoDef, ip net.IP, sport, dport uint16, pkt []byte) {
+	a.mu.Lock()
+	ep.LastSeen = time.Now()
+	a.mu.Unlock()
+	m := &Msg{Type: TypeReply, Proto: p.ID, SrcIP: ip, SrcPort: sport, DstPort: dport, Payload: pkt}
+	if _, err := a.tun.WriteToUDP(Encode(a.key, m), a.hub); err == nil {
+		a.repliesTx.Add(1)
+	}
+	if a.cfg.Debug {
+		a.logf("%s endpoint %s %s:%d -> hub -> core :%d (%d bytes)", p.Name, ep.Name, ip, sport, dport, len(pkt))
 	}
 }
 
@@ -136,26 +178,123 @@ func (a *Agent) tunnelLoop() {
 	}
 }
 
-// deliverToEndpoints sends a Core datagram by unicast to each allowed endpoint.
-// Nothing is ever broadcast on this LAN.
+// deliverToEndpoints sends a Core datagram by unicast to each allowed endpoint of that protocol.
 func (a *Agent) deliverToEndpoints(m *Msg) {
-	if m.Proto != ProtoRAAT {
+	p := protoByID(m.Proto)
+	if p == nil {
 		return
 	}
+	type target struct {
+		name string
+		ip   net.IP
+	}
+	var dst []target
 	a.mu.Lock()
-	var dst []*epState
 	for _, e := range a.eps {
-		if e.Has("raat") && e.IP != nil {
-			dst = append(dst, e)
+		if e.Has(p.Name) {
+			for _, ip := range e.IPs {
+				dst = append(dst, target{e.Name, ip})
+			}
 		}
 	}
 	a.mu.Unlock()
-	for _, e := range dst {
-		if _, err := a.raat.WriteToUDP(m.Payload, &net.UDPAddr{IP: e.IP, Port: int(m.DstPort)}); err == nil {
+	if len(dst) == 0 {
+		return
+	}
+	out := a.ls[p.ID]
+	if p.ID == ProtoSSDP {
+		s, err := a.session(m.SrcIP, m.SrcPort)
+		if err != nil {
+			a.logf("ssdp session: %v", err)
+			return
+		}
+		out = s.conn
+	}
+	for _, t := range dst {
+		if _, err := out.WriteToUDP(m.Payload, &net.UDPAddr{IP: t.ip, Port: int(m.DstPort)}); err == nil {
 			a.toEP.Add(1)
 		}
 		if a.cfg.Debug {
-			a.logf("core %s:%d -> endpoint %s %s (%d bytes)", m.SrcIP, m.SrcPort, e.Name, e.IP, len(m.Payload))
+			a.logf("%s core %s:%d -> endpoint %s %s (%d bytes)", p.Name, m.SrcIP, m.SrcPort, t.name, t.ip, len(m.Payload))
+		}
+	}
+}
+
+func (a *Agent) session(coreIP net.IP, corePort uint16) (*ssdpSession, error) {
+	key := fmt.Sprintf("%s:%d", coreIP, corePort)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s, ok := a.sessions[key]; ok {
+		s.expires = time.Now().Add(15 * time.Second)
+		return s, nil
+	}
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: a.lanIP})
+	if err != nil {
+		return nil, err
+	}
+	s := &ssdpSession{conn: c, coreIP: coreIP, corePort: corePort, expires: time.Now().Add(15 * time.Second)}
+	a.sessions[key] = s
+	go a.readSession(key, s)
+	return s, nil
+}
+
+func (a *Agent) readSession(key string, s *ssdpSession) {
+	p := protoByID(ProtoSSDP)
+	buf := make([]byte, 65535)
+	for {
+		s.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, src, err := s.conn.ReadFromUDP(buf)
+		if err != nil {
+			a.mu.Lock()
+			done := time.Now().After(s.expires)
+			if done {
+				delete(a.sessions, key)
+			}
+			a.mu.Unlock()
+			if done {
+				s.conn.Close()
+				return
+			}
+			continue
+		}
+		ip := src.IP.To4()
+		if ep := a.lookupIP(ip); ep != nil && ep.Has(p.Name) {
+			a.forward(ep, p, ip, uint16(src.Port), s.corePort, buf[:n])
+		}
+	}
+}
+
+func (a *Agent) noteCandidate(p *protoDef, ip net.IP, pkt []byte) {
+	hint := "Roon"
+	if p.ID == ProtoSSDP {
+		if !bytes.Contains(bytes.ToLower(pkt), []byte("sonos")) {
+			return // only Sonos is interesting among SSDP devices
+		}
+		hint = "Sonos"
+	}
+	k := ip.String()
+	a.mu.Lock()
+	c, ok := a.cands[k]
+	if !ok {
+		if len(a.cands) >= 64 {
+			a.mu.Unlock()
+			return
+		}
+		c = &candidate{IP: k, Proto: p.Name, Hint: hint}
+		a.cands[k] = c
+	}
+	c.Count++
+	c.Last = time.Now()
+	if c.MAC == "" {
+		c.MAC = a.macByIP[k]
+	}
+	poke := c.MAC == "" && !c.poked
+	c.poked = c.poked || poke
+	a.mu.Unlock()
+	if poke { // make the kernel ARP for it so the MAC shows up on the next resolve
+		if conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip, Port: 9}); err == nil {
+			conn.Write([]byte{0})
+			conn.Close()
 		}
 	}
 }
@@ -178,6 +317,9 @@ func (a *Agent) applyConfig(p []byte) {
 		}
 		e.MAC = mac
 		if old, ok := a.eps[mac]; ok {
+			if strings.Join(old.Protocols, ",") != strings.Join(e.Protocols, ",") || old.Name != e.Name {
+				changed = true
+			}
 			old.Endpoint = e
 			next[mac] = old
 		} else {
@@ -199,9 +341,12 @@ func (a *Agent) applyConfig(p []byte) {
 func (a *Agent) rebuildIndexLocked() {
 	a.byIP = map[string]*epState{}
 	for _, e := range a.eps {
-		if e.IP != nil {
-			a.byIP[e.IP.String()] = e
+		for _, ip := range e.IPs {
+			a.byIP[ip.String()] = e
 		}
+	}
+	for ip := range a.byIP {
+		delete(a.cands, ip)
 	}
 }
 
@@ -222,7 +367,27 @@ func (a *Agent) lookupIP(ip net.IP) *epState {
 func (a *Agent) resolveLoop() {
 	for range time.Tick(15 * time.Second) {
 		a.resolve(false)
+		a.expireCandidates()
 	}
+}
+
+func (a *Agent) expireCandidates() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, c := range a.cands {
+		if time.Since(c.Last) > 30*time.Minute {
+			delete(a.cands, k)
+		}
+	}
+}
+
+func ipsString(ips []net.IP) string {
+	s := make([]string, len(ips))
+	for i, ip := range ips {
+		s[i] = ip.String()
+	}
+	sort.Strings(s)
+	return strings.Join(s, ",")
 }
 
 // resolve maps allowed MACs to their current IPs using the neighbor table.
@@ -232,25 +397,34 @@ func (a *Agent) resolve(forceSweep bool) {
 	if err != nil {
 		return
 	}
-	ipByMAC := map[string]net.IP{}
+	ipsByMAC := map[string][]net.IP{}
+	macByIP := map[string]string{}
 	for _, e := range ents {
-		ipByMAC[e.MAC] = e.IP
+		ipsByMAC[e.MAC] = append(ipsByMAC[e.MAC], e.IP)
+		macByIP[e.IP.String()] = e.MAC
 	}
 	a.mu.Lock()
 	a.lastARP = time.Now()
+	a.macByIP = macByIP
+	for _, c := range a.cands {
+		if c.MAC == "" {
+			c.MAC = macByIP[c.IP]
+		}
+	}
 	missing := false
 	for mac, e := range a.eps {
-		ip := ipByMAC[mac]
-		switch {
-		case ip == nil:
+		ips := ipsByMAC[mac]
+		if len(ips) == 0 {
 			missing = true
-		case e.IP == nil:
-			a.logf("%s (%s) found at %s", e.Name, mac, ip)
-		case !e.IP.Equal(ip):
-			a.logf("%s (%s) moved %s -> %s", e.Name, mac, e.IP, ip)
+			continue
 		}
-		if ip != nil {
-			e.IP = ip
+		if old, now := ipsString(e.IPs), ipsString(ips); old != now {
+			if old == "" {
+				a.logf("%s (%s) found at %s", e.Name, mac, now)
+			} else {
+				a.logf("%s (%s) moved %s -> %s", e.Name, mac, old, now)
+			}
+			e.IPs = ips
 		}
 	}
 	a.rebuildIndexLocked()
@@ -278,9 +452,17 @@ func (a *Agent) heartbeatLoop() {
 type epReport struct {
 	Name        string   `json:"name"`
 	MAC         string   `json:"mac"`
-	IP          string   `json:"ip,omitempty"`
+	IPs         []string `json:"ips,omitempty"`
 	Protocols   []string `json:"protocols"`
 	LastSeenSec int      `json:"last_seen_sec"` // -1 = never
+}
+
+type candReport struct {
+	IP      string `json:"ip"`
+	MAC     string `json:"mac,omitempty"`
+	Kind    string `json:"kind"`
+	Packets int    `json:"packets"`
+	AgoSec  int    `json:"last_seen_sec"`
 }
 
 func (a *Agent) report() map[string]any {
@@ -288,15 +470,29 @@ func (a *Agent) report() map[string]any {
 	var eps []epReport
 	for _, e := range a.eps {
 		r := epReport{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastSeenSec: -1}
-		if e.IP != nil {
-			r.IP = e.IP.String()
+		for _, ip := range e.IPs {
+			r.IPs = append(r.IPs, ip.String())
 		}
+		sort.Strings(r.IPs)
 		if !e.LastSeen.IsZero() {
 			r.LastSeenSec = int(time.Since(e.LastSeen).Seconds())
 		}
 		eps = append(eps, r)
 	}
+	var cands []*candidate
+	for _, c := range a.cands {
+		cands = append(cands, c)
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].Last.After(cands[j].Last) })
+	var cr []candReport
+	for i, c := range cands {
+		if i == 12 {
+			break
+		}
+		cr = append(cr, candReport{IP: c.IP, MAC: c.MAC, Kind: c.Hint, Packets: c.Count, AgoSec: int(time.Since(c.Last).Seconds())})
+	}
 	a.mu.Unlock()
+	sort.Slice(eps, func(i, j int) bool { return eps[i].Name < eps[j].Name })
 	return map[string]any{
 		"site": a.cfg.Site, "version": version, "lan_ip": a.lanIP.String(),
 		"uptime_sec":        int(time.Since(a.started).Seconds()),
@@ -304,6 +500,7 @@ func (a *Agent) report() map[string]any {
 		"sent_to_endpoints": a.toEP.Load(),
 		"endpoint_pkts_out": a.repliesTx.Load(),
 		"endpoints":         eps,
+		"not_shared":        cr,
 	}
 }
 

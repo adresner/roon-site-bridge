@@ -18,8 +18,6 @@ import (
 // SO_REUSEPORT (Linux value; not exported by package syscall).
 const soReusePort = 0xf
 
-var raatGroup = net.IPv4(239, 255, 90, 90).To4()
-
 // listenShared binds 0.0.0.0:port with SO_REUSEADDR+SO_REUSEPORT (so it can coexist
 // with other discovery listeners) and SO_BROADCAST.
 func listenShared(port int) (*net.UDPConn, error) {

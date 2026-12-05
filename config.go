@@ -14,7 +14,7 @@ import (
 type Endpoint struct {
 	Name      string   `json:"name"`
 	MAC       string   `json:"mac"`
-	Protocols []string `json:"protocols"` // "raat" (more in later phases)
+	Protocols []string `json:"protocols"` // "raat" (Roon Ready, Roon apps), "sonos"
 }
 
 func (e Endpoint) Has(proto string) bool {
@@ -100,6 +100,11 @@ func LoadConfig(path string) (*Config, error) {
 					return nil, fmt.Errorf("site %s endpoint %s: %w", s.Name, s.Endpoints[j].Name, err)
 				}
 				s.Endpoints[j].MAC = m
+				for _, p := range s.Endpoints[j].Protocols {
+					if !validProto(p) {
+						return nil, fmt.Errorf("site %s endpoint %s: unknown protocol %q (use raat or sonos)", s.Name, s.Endpoints[j].Name, p)
+					}
+				}
 			}
 		}
 	case "agent":
