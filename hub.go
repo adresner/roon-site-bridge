@@ -275,6 +275,30 @@ func (h *Hub) deliverToCore(s *siteState, m *Msg) {
 		}
 		return
 	}
+	// Sonos/SSDP: like AirPlay, Roon appears to ignore discovery from an off-link sender, so
+	// hand it over from the hub's own LAN address. The LOCATION URL inside still points at the
+	// remote speaker. Search answers go to the Core's search port; NOTIFY announcements go to
+	// the SSDP group in a frame for the Core's MAC only.
+	if p.ID == ProtoSSDP && h.cfg.CoreDelivery != "broadcast" {
+		for _, c := range h.cores {
+			var err error
+			if m.DstPort == uint16(p.Port) {
+				if mac := h.coreMACFor(c); mac != nil {
+					err = h.l2.send(mac, h.lanIP, uint16(p.Port), p.Group, uint16(p.Port), m.Payload)
+				} else {
+					err = h.raw.send(h.lanIP, uint16(p.Port), c, uint16(p.Port), m.Payload)
+				}
+			} else {
+				err = h.raw.send(h.lanIP, m.SrcPort, c, m.DstPort, m.Payload)
+			}
+			if err != nil {
+				log.Printf("[hub] deliver %s %s:%d -> %s failed: %v", p.Name, m.SrcIP, m.SrcPort, c, err)
+				continue
+			}
+			h.delivered.Add(1)
+		}
+		return
+	}
 	var dsts []net.IP
 	if h.cfg.CoreDelivery == "broadcast" {
 		dsts = []net.IP{h.bcast, p.Group}
