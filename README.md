@@ -37,9 +37,13 @@ device over your VPN, as normal routed traffic. The bridge only carries discover
 
 ## Install the hub (on the Core's network)
 
+Download the build for your box from [Releases](https://github.com/adresner/roon-site-bridge/releases)
+(`linux-amd64` for most PCs, VMs and LXCs; `linux-arm64` for a Raspberry Pi 4/5 on a 64-bit OS;
+`linux-armv7` for 32-bit Raspberry Pi OS), and check it against `SHA256SUMS`. Or build it yourself
+(Go, see `go.mod`): `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .`
+
 ```sh
-# build (Go 1.24+), or copy a release binary
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .
+tar -xzf roon-site-bridge-*-linux-amd64.tar.gz
 sudo mkdir -p /opt/roon-site-bridge && sudo cp roon-site-bridge /opt/roon-site-bridge/
 sudo /opt/roon-site-bridge/roon-site-bridge init       # finds your Core, prints the admin password
 sudo cp roon-site-bridge.service /etc/systemd/system/
@@ -97,6 +101,13 @@ settings (root, or `NET_ADMIN` in a container). It forwards only stand-in traffi
 Roon's native Sonos support only accepts speakers on the Core's own subnet. We checked: Roon reads
 the remote speaker's group layout, then drops players with off-network addresses. **Use AirPlay for
 Sonos at other sites.** It works well, and Roon even recognises models like the Five.
+
+### Squeezebox
+
+Not bridged (yet). Squeezebox players and squeezelite can be pointed at the Core directly, and then
+work over the VPN without the bridge: e.g. `squeezelite -s CORE-IP`, or set the server address in
+piCorePlayer or the player's settings. If you have players that can't be set by hand and would test
+built-in support, open an issue.
 
 ## Roon extension (optional)
 
