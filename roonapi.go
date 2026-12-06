@@ -265,7 +265,7 @@ func (r *roonClient) session() error {
 		reg := map[string]any{
 			"extension_id": roonExtID, "display_name": "Roon Site Bridge", "display_version": version,
 			"publisher": "Roon Site Bridge", "email": "noreply@localhost",
-			"website":           "https://github.com/roon-site-bridge/roon-site-bridge",
+			"website":           "https://github.com/adresner/roon-site-bridge",
 			"required_services": []string{roonTransport}, "optional_services": []string{},
 			"provided_services": []string{roonPingSvc, roonStatusSvc},
 		}

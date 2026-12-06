@@ -1,3 +1,3 @@
-module github.com/roon-site-bridge/roon-site-bridge
+module github.com/adresner/roon-site-bridge
 
 go 1.27.4
