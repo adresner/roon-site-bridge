@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup guide
+    url: https://github.com/adresner/roon-site-bridge/blob/main/docs/SETUP.md
+    about: Step-by-step install, and fixes for common problems. Please read it before opening an issue; this project can't offer one-on-one setup help.

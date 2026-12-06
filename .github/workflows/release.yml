@@ -25,7 +25,7 @@ jobs:
           for t in amd64:amd64 arm64:arm64 arm:armv7; do
             a=${t%%:*}; n=${t##*:}
             GOOS=linux GOARCH=$a GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .
-            tar -czf dist/roon-site-bridge-${GITHUB_REF_NAME}-linux-$n.tar.gz roon-site-bridge roon-site-bridge.service README.md LICENSE
+            tar -czf dist/roon-site-bridge-linux-$n.tar.gz roon-site-bridge roon-site-bridge.service install.sh README.md LICENSE
           done
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish

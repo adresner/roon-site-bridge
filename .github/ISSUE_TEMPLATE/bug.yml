@@ -1,0 +1,72 @@
+name: Bug report
+description: Something doesn't work as the setup guide says it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing! Please check the [setup guide's troubleshooting section](https://github.com/adresner/roon-site-bridge/blob/main/docs/SETUP.md#troubleshooting) first.
+        **Remove site keys and passwords** from anything you paste. `roon-site-bridge status` output doesn't contain any.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: "The HQ streamer shows as shared in the web admin but never appears in Roon → Settings → Audio."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Roon Site Bridge version
+      description: The web admin footer, or `roon-site-bridge version`.
+      placeholder: "0.9.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: core
+    attributes:
+      label: Roon Core runs on
+      options: [ROCK / Nucleus, Windows, macOS, Linux, Docker, Other]
+    validations:
+      required: true
+  - type: input
+    id: vpn
+    attributes:
+      label: VPN between the sites
+      placeholder: "WireGuard on OPNsense / UniFi Site Magic / Tailscale subnet routers / IPsec …"
+    validations:
+      required: true
+  - type: input
+    id: boxes
+    attributes:
+      label: Hub and agent boxes
+      placeholder: "Hub: Proxmox LXC Debian 12 (amd64). Agent: Raspberry Pi 4, Raspberry Pi OS 64-bit."
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: The device(s) involved
+      description: Make/model and the protocol you shared it with (Roon Ready, AirPlay, Sonos).
+      placeholder: "Bluesound Node (Roon Ready) at the remote site, 10.2.0.50"
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output of `roon-site-bridge status` on the hub
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: attention
+    attributes:
+      label: Anything listed under "Needs attention" on the Overview page
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (optional but very helpful)
+      description: |
+        On the hub and the affected agent: `journalctl -u roon-site-bridge -n 100 --no-pager`.
+        From Roon's own log, lines mentioning the device's IP or name (see the guide for where it lives).
+      render: text

@@ -26,44 +26,37 @@ device over your VPN, as normal routed traffic. The bridge only carries discover
 
 ## Requirements
 
-- A site-to-site VPN or routed WAN that lets the Core reach the remote devices by IP. Test it:
-  `ping` a remote speaker from the Core's network.
-- **Different subnets at each site** (for example 10.1.0.0/24 and 10.3.0.0/24). Overlapping subnets can't be routed.
-- An always-on **Linux** box for the hub, **on the Core's network**, and one at each remote site
-  (LXC, VM, Raspberry Pi, NAS with Docker in host networking…). It must run as root: the hub sends
-  raw packets, and the agent binds discovery ports.
-- UDP **9005** allowed between the hub and the agents over the VPN.
-- Clocks within 2 minutes of each other (use NTP).
+- A **routed** site-to-site VPN: the Core's network can `ping` the remote devices, and back, with
+  real addresses (no NAT). WireGuard, UniFi Site Magic, IPsec and OpenVPN usually do this;
+  Tailscale subnet routers need `--snat-subnet-routes=false`.
+- **Different subnets at each site** (e.g. 192.168.1.x and 192.168.2.x).
+- An always-on **Linux** box with systemd **on the Core's network** (the hub), and one at **each
+  remote site** (an agent): a Raspberry Pi, a Debian/Ubuntu VM, or a Proxmox container
+  (unprivileged works). amd64, arm64 and armv7 are supported, and they can be mixed.
+- UDP **9005** open between the hub and the agents over the VPN.
+- Clocks within 2 minutes of each other (NTP; Raspberry Pi OS, Debian and Ubuntu do this by default).
 
-## Install the hub (on the Core's network)
+## Quick start
 
-Download the build for your box from [Releases](https://github.com/adresner/roon-site-bridge/releases)
-(`linux-amd64` for most PCs, VMs and LXCs; `linux-arm64` for a Raspberry Pi 4/5 on a 64-bit OS;
-`linux-armv7` for 32-bit Raspberry Pi OS), and check it against `SHA256SUMS`. Or build it yourself
-(Go, see `go.mod`): `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .`
+**New to this? Follow the [step-by-step setup guide](docs/SETUP.md).** It assumes no Linux experience.
 
-```sh
-tar -xzf roon-site-bridge-*-linux-amd64.tar.gz
-sudo mkdir -p /opt/roon-site-bridge && sudo cp roon-site-bridge /opt/roon-site-bridge/
-sudo /opt/roon-site-bridge/roon-site-bridge init       # finds your Core, prints the admin password
-sudo cp roon-site-bridge.service /etc/systemd/system/
-sudo systemctl enable --now roon-site-bridge
-```
+1. On the hub box (on the Core's network):
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh | sudo sh
+   ```
+   (No curl: `wget -qO- … | sudo sh`. Already root: leave out `sudo`.) It installs the latest release,
+   finds your Core, and prints the web admin address and password.
+2. Open **http://HUB-IP:8080**. Under **Settings**, check the Core, and for remote AirPlay set
+   **stand-in addresses** (see below).
+3. **Sites → Add a site:** a name, and the agent box's IP. Run the one-line command it shows on that box.
+4. **Overview:** click **Share…** on the devices you want, then enable them in Roon (**Settings → Audio**).
 
-Open **http://HUB-IP:8080** and sign in with the printed password. Change it under **Settings**.
+**Updates:** re-run the hub command. Agents update themselves within a few minutes: from the hub,
+or from GitHub Releases if they run on a different CPU (e.g. a Pi agent with a PC hub). You can turn
+that off under **Settings → Agents update themselves**.
 
-## Add a remote site
-
-1. **Sites → Add a site:** give it a name and the IP of the Linux box that will run the agent there.
-2. On that box, run the one-line command the page shows (`curl … | sudo sh`, or the `wget` version).
-   It downloads the agent from the hub, writes its config with the site's key, and installs the
-   service. Run the same command again later to update the agent.
-3. The site turns **online** on the Overview page within about 10 seconds.
-
-**Updates:** update the hub, and each agent updates itself within a few minutes. It downloads the
-new version from the hub in the background (compressed), checks its SHA-256 and that it runs,
-keeps the old one as `roon-site-bridge.prev`, and restarts. You can turn this off under
-**Settings → Agents update themselves**, and re-run the install command by hand instead.
+Prefer to build it yourself? `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .`,
+copy it to `/opt/roon-site-bridge/`, run `roon-site-bridge init`, and install `roon-site-bridge.service`.
 
 ## Share devices
 
@@ -134,6 +127,8 @@ clock drift, key mismatches, and shared devices that can't be found.
 
 ## Troubleshooting
 
+See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting). In short:
+
 1. **Overview → Needs attention** first.
 2. **Roon's own log** says why it ignores a device. On the Core:
    `RoonServer/Logs/RoonServer_log.txt`, then grep `mdns/discovery`, `airplay`, `sonos`, `autodetect`.
@@ -146,8 +141,8 @@ Roon Ready devices and connected apps are quiet once connected. Zero traffic is 
 
 Each update keeps the previous binary as `roon-site-bridge.prev`, and every config change keeps a copy
 in `config-backups/`. Stand-in forwarding is kept while the hub restarts, so updates don't interrupt
-AirPlay. To uninstall the hub: `systemctl disable --now roon-site-bridge`, then
-`roon-site-bridge standin-clear`, then remove `/opt/roon-site-bridge`. On an agent, the first step is enough.
+AirPlay. To uninstall (hub or agent): `curl -fsSL https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh | sudo sh -s uninstall`.
+It keeps a copy of the config in `/root/roon-site-bridge-config.json`.
 
 ## License
 

@@ -1,0 +1,44 @@
+name: Test report (it works!)
+description: Tell us about a setup that works, so others know what's been tested.
+labels: [test-report]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Roon Site Bridge version
+      placeholder: "0.9.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: core
+    attributes:
+      label: Roon Core runs on
+      options: [ROCK / Nucleus, Windows, macOS, Linux, Docker, Other]
+    validations:
+      required: true
+  - type: input
+    id: vpn
+    attributes:
+      label: VPN between the sites
+    validations:
+      required: true
+  - type: input
+    id: boxes
+    attributes:
+      label: Hub and agent boxes
+      placeholder: "Hub: Ubuntu 24.04 VM. Agents: Raspberry Pi 3 (armv7), Pi 5."
+    validations:
+      required: true
+  - type: textarea
+    id: devices
+    attributes:
+      label: Devices that work (and any that don't)
+      placeholder: |
+        Works: Bluesound Node (Roon Ready), Sonos Era 100 over AirPlay, Roon on iPad.
+        Doesn't: …
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything in the setup guide that was unclear?

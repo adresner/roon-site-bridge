@@ -72,3 +72,13 @@ func TestPassword(t *testing.T) {
 		t.Fatal("password check wrong")
 	}
 }
+
+func TestSumsList(t *testing.T) {
+	sums := []byte("abc123  roon-site-bridge-linux-arm64.tar.gz\nDEF456 *roon-site-bridge-linux-armv7.tar.gz\n")
+	if !sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "ABC123") || !sumsList(sums, "roon-site-bridge-linux-armv7.tar.gz", "def456") {
+		t.Fatal("expected matches")
+	}
+	if sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "def456") || sumsList(sums, "roon-site-bridge-linux-amd64.tar.gz", "abc123") {
+		t.Fatal("unexpected match")
+	}
+}

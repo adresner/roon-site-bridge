@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-var version = "0.9.1"
+var version = "0.9.2"
 
 var hub *Hub
 
@@ -245,8 +245,10 @@ func initHub(args []string) int {
 		fmt.Fprintln(os.Stderr, "init:", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge), then open http://%s:8080\n", *path, ip)
-	fmt.Fprintf(os.Stderr, "Admin password (shown once; change it under Settings):\n")
+	if os.Getenv("RSB_INSTALLER") == "" { // install.sh prints its own summary
+		fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge), then open http://%s:8080\n", *path, ip)
+		fmt.Fprintf(os.Stderr, "Admin password (shown once; change it under Settings):\n")
+	}
 	fmt.Println(pw)
 	return 0
 }

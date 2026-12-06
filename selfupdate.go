@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -77,10 +78,6 @@ func (a *Agent) maybeUpdate(o *updateOffer) {
 	if o == nil || !versionLess(version, o.Version) {
 		return
 	}
-	if o.Arch != runtime.GOARCH {
-		a.setUpdateStatus(fmt.Sprintf("hub offers v%s for %s; this agent is %s, update it by hand", o.Version, o.Arch, runtime.GOARCH))
-		return
-	}
 	a.mu.Lock()
 	if a.updating || time.Since(a.lastUpdateTry) < 20*time.Minute {
 		a.mu.Unlock()
@@ -115,8 +112,22 @@ func (a *Agent) selfUpdate(o *updateOffer) error {
 		return err
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	a.logf("updating v%s -> v%s from the hub", version, o.Version)
+	tmp := exe + ".new"
 	a.setUpdateStatus("downloading v" + o.Version)
+	if o.Arch != runtime.GOARCH {
+		// The hub runs on a different CPU (e.g. an x86 hub and a Raspberry Pi agent): get this
+		// agent's build of the same version from GitHub Releases instead.
+		a.logf("updating v%s -> v%s from GitHub Releases (hub is %s, this agent is %s)", version, o.Version, o.Arch, runtime.GOARCH)
+		bin, err := fetchRelease(o.Version, releaseArch())
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(tmp, bin, 0o755); err != nil {
+			return err
+		}
+		return a.swapIn(exe, tmp, o.Version)
+	}
+	a.logf("updating v%s -> v%s from the hub", version, o.Version)
 	cl := http.Client{Timeout: 45 * time.Minute}
 	resp, err := cl.Get(o.URL)
 	if err != nil {
@@ -130,7 +141,6 @@ func (a *Agent) selfUpdate(o *updateOffer) error {
 	if err != nil {
 		return err
 	}
-	tmp := exe + ".new"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
@@ -146,8 +156,14 @@ func (a *Agent) selfUpdate(o *updateOffer) error {
 		os.Remove(tmp)
 		return fmt.Errorf("checksum mismatch")
 	}
+	return a.swapIn(exe, tmp, o.Version)
+}
+
+// swapIn checks that the downloaded binary runs and reports the expected version, keeps the
+// current one as .prev, moves the new one into place and exits (systemd restarts us).
+func (a *Agent) swapIn(exe, tmp, want string) error {
 	out, err := exec.Command(tmp, "version").Output()
-	if err != nil || strings.TrimSpace(string(out)) != o.Version {
+	if err != nil || strings.TrimSpace(string(out)) != want {
 		os.Remove(tmp)
 		return fmt.Errorf("new binary doesn't run correctly (%q, %v)", strings.TrimSpace(string(out)), err)
 	}
@@ -157,8 +173,75 @@ func (a *Agent) selfUpdate(o *updateOffer) error {
 	if err := os.Rename(tmp, exe); err != nil {
 		return err
 	}
-	a.logf("updated to v%s; restarting (previous version kept as %s.prev)", o.Version, filepath.Base(exe))
+	a.logf("updated to v%s; restarting (previous version kept as %s.prev)", want, filepath.Base(exe))
 	time.Sleep(500 * time.Millisecond)
 	os.Exit(0)
 	return nil
+}
+
+// --- GitHub Releases (for agents on a different CPU than the hub) ---
+
+const releaseBase = "https://github.com/adresner/roon-site-bridge/releases/download"
+
+// releaseArch is this build's name in release file names (linux-amd64, linux-arm64, linux-armv7).
+func releaseArch() string {
+	if runtime.GOARCH == "arm" {
+		return "armv7"
+	}
+	return runtime.GOARCH
+}
+
+// fetchRelease downloads v<ver> for arch from GitHub Releases, checks the tarball against the
+// release's SHA256SUMS and returns the roon-site-bridge binary from it.
+func fetchRelease(ver, arch string) ([]byte, error) {
+	cl := http.Client{Timeout: 45 * time.Minute}
+	get := func(name string) ([]byte, error) {
+		resp, err := cl.Get(fmt.Sprintf("%s/v%s/%s", releaseBase, ver, name))
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("GitHub release v%s: %s: %s (is that version released?)", ver, name, resp.Status)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, 200<<20))
+	}
+	name := "roon-site-bridge-linux-" + arch + ".tar.gz"
+	sums, err := get("SHA256SUMS")
+	if err != nil {
+		return nil, err
+	}
+	tgz, err := get(name)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(tgz)
+	if !sumsList(sums, name, hex.EncodeToString(sum[:])) {
+		return nil, fmt.Errorf("%s: checksum doesn't match SHA256SUMS", name)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(zr)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return nil, fmt.Errorf("%s: no roon-site-bridge binary inside (%v)", name, err)
+		}
+		if filepath.Base(h.Name) == "roon-site-bridge" && h.Typeflag == tar.TypeReg {
+			return io.ReadAll(io.LimitReader(tr, 200<<20))
+		}
+	}
+}
+
+// sumsList reports whether a sha256sum-format list has hash for name.
+func sumsList(sums []byte, name, hash string) bool {
+	for _, l := range strings.Split(string(sums), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 2 && strings.TrimPrefix(f[1], "*") == name && strings.EqualFold(f[0], hash) {
+			return true
+		}
+	}
+	return false
 }

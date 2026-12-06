@@ -376,7 +376,7 @@ DIR=/opt/roon-site-bridge
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
-[ "$(id -u)" = 0 ] || die "run as root (… | sudo sh)"
+[ "$(id -u)" = 0 ] || die "run as root: put sudo before sh at the end of the command (… | sudo sh)"
 # fetch URL FILE: curl or wget, whichever this box has.
 if command -v curl >/dev/null; then fetch() { curl -fsS "$1" -o "$2"; }
 elif command -v wget >/dev/null; then fetch() { wget -q "$1" -O "$2"; }
@@ -385,9 +385,9 @@ command -v systemctl >/dev/null || die "this installer needs systemd"
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
-  *) ARCH=$(uname -m) ;;
+  armv7*|armv8l) ARCH=arm ;;
+  *) die "unsupported CPU $(uname -m): builds exist for x86_64, arm64 and armv7" ;;
 esac
-[ "$ARCH" = '{{.Arch}}' ] || die "this hub serves a {{.Arch}} build, this box is $ARCH. Build roon-site-bridge for $ARCH (GOARCH=$ARCH go build) and copy it to $DIR first."
 
 IFACE=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
 [ -n "$IFACE" ] || die "no default route; which network interface faces the LAN?"
@@ -396,12 +396,26 @@ if ! ip -4 addr show dev "$IFACE" | grep -q "inet $AGENT_IP/"; then
   say "         The hub only accepts this agent from $AGENT_IP. Fix it under Sites if needed."
 fi
 
-say "Downloading roon-site-bridge from $HUB"
 mkdir -p "$DIR"
-if command -v gunzip >/dev/null; then
+if [ "$ARCH" != '{{.Arch}}' ]; then
+  # The hub runs on a different CPU (e.g. a PC hub and a Raspberry Pi agent): fetch this box's
+  # build of the hub's version from GitHub Releases and check it against SHA256SUMS.
+  REL=$ARCH; [ "$ARCH" = arm ] && REL=armv7
+  NAME="roon-site-bridge-linux-$REL.tar.gz"
+  say "This box is $REL, the hub is {{.Arch}}: downloading v{{.Version}} for $REL from GitHub"
+  T=$(mktemp -d)
+  fetch "{{.ReleaseBase}}/v{{.Version}}/$NAME" "$T/$NAME" || die "couldn't download $NAME for v{{.Version}} from GitHub (does this box have internet access? is v{{.Version}} a released version?)"
+  fetch "{{.ReleaseBase}}/v{{.Version}}/SHA256SUMS" "$T/SHA256SUMS" || die "couldn't download SHA256SUMS from GitHub"
+  (cd "$T" && grep " $NAME\$" SHA256SUMS | sha256sum -c - >/dev/null) || die "checksum of $NAME doesn't match SHA256SUMS"
+  tar -xzf "$T/$NAME" -C "$T" roon-site-bridge
+  mv "$T/roon-site-bridge" "$DIR/roon-site-bridge.new"
+  rm -rf "$T"
+elif command -v gunzip >/dev/null; then
+  say "Downloading roon-site-bridge from $HUB"
   fetch "$HUB/agent/$SITE/bin.gz?t=$TOKEN" "$DIR/roon-site-bridge.new.gz"
   gunzip -f "$DIR/roon-site-bridge.new.gz"
 else
+  say "Downloading roon-site-bridge from $HUB"
   fetch "$HUB/agent/$SITE/bin?t=$TOKEN" "$DIR/roon-site-bridge.new"
 fi
 chmod 755 "$DIR/roon-site-bridge.new"
@@ -437,7 +451,7 @@ func (w *webUI) agentInstall(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Cache-Control", "no-store")
 	installTmpl.Execute(rw, map[string]string{
 		"Site": st.cfg.Name, "SitePath": url.PathEscape(st.cfg.Name), "Hub": w.h.webURL(), "Token": installToken(st.key),
-		"AgentIP": host, "Arch": runtime.GOARCH, "Unit": serviceUnit,
+		"AgentIP": host, "Arch": runtime.GOARCH, "Unit": serviceUnit, "Version": version, "ReleaseBase": releaseBase,
 	})
 	w.h.events.add(st.cfg.Name, "Agent installer for %s fetched by %s", st.cfg.Name, clientIP(r))
 }
