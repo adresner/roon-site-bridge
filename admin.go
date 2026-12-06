@@ -378,7 +378,7 @@ die() { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "run as root: put sudo before sh at the end of the command (… | sudo sh)"
 # fetch URL FILE: curl or wget, whichever this box has.
-if command -v curl >/dev/null; then fetch() { curl -fsS "$1" -o "$2"; }
+if command -v curl >/dev/null; then fetch() { curl -fsSL "$1" -o "$2"; }
 elif command -v wget >/dev/null; then fetch() { wget -q "$1" -O "$2"; }
 else die "needs curl or wget (apt install curl)"; fi
 command -v systemctl >/dev/null || die "this installer needs systemd"
