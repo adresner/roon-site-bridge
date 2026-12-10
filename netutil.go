@@ -114,9 +114,12 @@ func broadcastAddr(n *net.IPNet) net.IP {
 
 // rawSender sends UDP datagrams with an arbitrary (spoofed) source address.
 // Needs root / CAP_NET_RAW. Used only by the hub, only on its own LAN.
-type rawSender struct{ fd int }
+type rawSender struct {
+	fd  int
+	mtu int
+}
 
-func newRawSender() (*rawSender, error) {
+func newRawSender(mtu int) (*rawSender, error) {
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
 	if err != nil {
 		return nil, fmt.Errorf("raw socket (needs root/CAP_NET_RAW): %w", err)
@@ -125,13 +128,50 @@ func newRawSender() (*rawSender, error) {
 		syscall.Close(fd)
 		return nil, err
 	}
-	return &rawSender{fd: fd}, nil
+	return &rawSender{fd: fd, mtu: mtu}, nil
 }
 
 func (r *rawSender) send(src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
 	var sa syscall.SockaddrInet4
 	copy(sa.Addr[:], dst.To4())
-	return syscall.Sendto(r.fd, buildIPv4UDP(src, sport, dst, dport, payload), 0, &sa)
+	for _, f := range fragmentIPv4(buildIPv4UDP(src, sport, dst, dport, payload), r.mtu) {
+		if err := syscall.Sendto(r.fd, f, 0, &sa); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fragmentIPv4 splits an IPv4 packet (20-byte header, as built by buildIPv4UDP) into fragments
+// that fit mtu. Packets we hand-build bypass the kernel's own fragmentation, and some
+// announcements (e.g. Sonos mDNS answers) are larger than one Ethernet frame. The receiver's
+// kernel reassembles them as usual.
+func fragmentIPv4(pkt []byte, mtu int) [][]byte {
+	if mtu < 68 {
+		mtu = 1500
+	}
+	if len(pkt) <= mtu {
+		return [][]byte{pkt}
+	}
+	hdr, data := pkt[:20], pkt[20:]
+	step := (mtu - 20) &^ 7 // fragment offsets are in 8-byte units
+	var out [][]byte
+	for off := 0; off < len(data); off += step {
+		end := min(off+step, len(data))
+		f := make([]byte, 20+end-off)
+		copy(f, hdr)
+		copy(f[20:], data[off:end])
+		binary.BigEndian.PutUint16(f[2:4], uint16(len(f)))
+		flags := uint16(off / 8)
+		if end < len(data) {
+			flags |= 0x2000 // more fragments
+		}
+		binary.BigEndian.PutUint16(f[6:8], flags)
+		f[10], f[11] = 0, 0
+		binary.BigEndian.PutUint16(f[10:12], checksum(f[:20]))
+		out = append(out, f)
+	}
+	return out
 }
 
 func buildIPv4UDP(src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) []byte {
@@ -270,6 +310,7 @@ func sweep(n *net.IPNet) {
 type l2Sender struct {
 	fd      int
 	ifindex int
+	mtu     int
 }
 
 func newL2Sender(iface string) (*l2Sender, error) {
@@ -281,7 +322,7 @@ func newL2Sender(iface string) (*l2Sender, error) {
 	if err != nil {
 		return nil, fmt.Errorf("packet socket (needs root/CAP_NET_RAW): %w", err)
 	}
-	return &l2Sender{fd: fd, ifindex: ifi.Index}, nil
+	return &l2Sender{fd: fd, ifindex: ifi.Index, mtu: ifi.MTU}, nil
 }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
@@ -289,7 +330,12 @@ func htons(v uint16) uint16 { return v<<8 | v>>8 }
 func (l *l2Sender) send(dstMAC net.HardwareAddr, src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
 	sa := &syscall.SockaddrLinklayer{Protocol: htons(syscall.ETH_P_IP), Ifindex: l.ifindex, Halen: 6}
 	copy(sa.Addr[:], dstMAC)
-	return syscall.Sendto(l.fd, buildIPv4UDP(src, sport, dst, dport, payload), 0, sa)
+	for _, f := range fragmentIPv4(buildIPv4UDP(src, sport, dst, dport, payload), l.mtu) {
+		if err := syscall.Sendto(l.fd, f, 0, sa); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // macOf looks up an IPv4 neighbor's MAC on dev, poking it once to fill the table if needed.

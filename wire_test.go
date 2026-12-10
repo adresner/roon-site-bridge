@@ -9,7 +9,7 @@ import (
 
 func TestWireRoundTrip(t *testing.T) {
 	key := bytes.Repeat([]byte{7}, 32)
-	in := &Msg{Type: TypeReply, Proto: ProtoRAAT, SrcIP: net.IPv4(192, 168, 1, 121), SrcPort: 38162, DstPort: 9003, Payload: []byte("SOOD\x02Q...")}
+	in := &Msg{Type: TypeReply, Proto: ProtoRAAT, SrcIP: net.IPv4(10, 2, 0, 121), SrcPort: 38162, DstPort: 9003, Payload: []byte("SOOD\x02Q...")}
 	b := Encode(key, in)
 	out, err := Decode(key, b, time.Now())
 	if err != nil {
@@ -40,12 +40,12 @@ func TestWireRejects(t *testing.T) {
 }
 
 func TestUDPChecksum(t *testing.T) {
-	p := buildIPv4UDP(net.IPv4(192, 168, 1, 121), 38162, net.IPv4(10, 0, 3, 15), 9003, []byte("abc"))
+	p := buildIPv4UDP(net.IPv4(10, 2, 0, 121), 38162, net.IPv4(10, 1, 0, 15), 9003, []byte("abc"))
 	if checksum(p[:20]) != 0 {
 		t.Fatal("ip header checksum invalid")
 	}
 	u := p[20:]
-	ps := append([]byte{192, 168, 1, 121, 10, 0, 3, 15, 0, 17, 0, byte(len(u))}, u...)
+	ps := append([]byte{10, 2, 0, 121, 10, 1, 0, 15, 0, 17, 0, byte(len(u))}, u...)
 	if checksum(ps) != 0 {
 		t.Fatal("udp checksum invalid")
 	}
@@ -80,5 +80,36 @@ func TestSumsList(t *testing.T) {
 	}
 	if sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "def456") || sumsList(sums, "roon-site-bridge-linux-amd64.tar.gz", "abc123") {
 		t.Fatal("unexpected match")
+	}
+}
+
+func TestFragmentIPv4(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 200) // 3200 bytes: a large mDNS answer
+	pkt := buildIPv4UDP(net.IPv4(10, 3, 0, 56), 5353, net.IPv4(224, 0, 0, 251), 5353, payload)
+	if f := fragmentIPv4(pkt, 1500); len(f) != 3 {
+		t.Fatalf("got %d fragments, want 3", len(f))
+	}
+	var data []byte
+	for i, f := range fragmentIPv4(pkt, 1500) {
+		if len(f) > 1500 || checksum(f[:20]) != 0 || int(f[2])<<8|int(f[3]) != len(f) {
+			t.Fatalf("fragment %d: bad size or header checksum", i)
+		}
+		if !bytes.Equal(f[4:6], pkt[4:6]) || !bytes.Equal(f[12:20], pkt[12:20]) {
+			t.Fatalf("fragment %d: id or addresses differ", i)
+		}
+		flags := int(f[6])<<8 | int(f[7])
+		if off := (flags & 0x1fff) * 8; off != len(data) {
+			t.Fatalf("fragment %d: offset %d, want %d", i, off, len(data))
+		}
+		if more := flags&0x2000 != 0; more != (i < 2) {
+			t.Fatalf("fragment %d: more-fragments flag %v", i, more)
+		}
+		data = append(data, f[20:]...)
+	}
+	if !bytes.Equal(data, pkt[20:]) {
+		t.Fatal("reassembled data differs")
+	}
+	if f := fragmentIPv4(pkt[:100], 1500); len(f) != 1 || len(f[0]) != 100 {
+		t.Fatal("small packet must pass unchanged")
 	}
 }

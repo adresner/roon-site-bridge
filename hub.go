@@ -109,10 +109,10 @@ func NewHub(cfg *Config, cfgPath string) (*Hub, error) {
 		h.sites = append(h.sites, st)
 		h.byIP[addr.IP.String()] = st
 	}
-	if h.raw, err = newRawSender(); err != nil {
+	if h.l2, err = newL2Sender(cfg.Interface); err != nil {
 		return nil, err
 	}
-	if h.l2, err = newL2Sender(cfg.Interface); err != nil {
+	if h.raw, err = newRawSender(h.l2.mtu); err != nil {
 		return nil, err
 	}
 	tunAddr, err := net.ResolveUDPAddr("udp4", cfg.TunnelListen)
