@@ -84,6 +84,76 @@ func multicastOut(c *net.UDPConn, ifaceIP net.IP) error {
 	return serr
 }
 
+// multicastLocalLoop keeps multicast on this host only (TTL 0, loopback enabled), so all
+// local processes sharing a discovery port (e.g. Roon + RAATServer + agent) receive the
+// query without sending anything onto the LAN.
+func multicastLocalLoop(c *net.UDPConn, ifaceIP net.IP) error {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var serr error
+	err = raw.Control(func(fd uintptr) {
+		var ifa [4]byte
+		copy(ifa[:], ifaceIP.To4())
+		if serr = syscall.SetsockoptInet4Addr(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, ifa); serr != nil {
+			return
+		}
+		if serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, 0); serr != nil {
+			return
+		}
+		serr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_LOOP, 1)
+	})
+	if err != nil {
+		return err
+	}
+	return serr
+}
+
+// localIPFor returns the local IPv4 address the OS chooses to reach dst (e.g. a Tailscale
+// or WireGuard IP when talking to the hub over a point-to-point VPN interface).
+func localIPFor(dst *net.UDPAddr) net.IP {
+	c, err := net.DialUDP("udp4", nil, dst)
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	if la, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		if ip := la.IP.To4(); ip != nil && !ip.IsLoopback() {
+			return ip
+		}
+	}
+	return nil
+}
+
+// localHostMAC returns a stable 6-byte hardware MAC identifying this machine, preferring
+// iface, then the default-route interface, then the first active non-loopback interface.
+// This lets an agent on a Layer-3 tunnel (e.g. Tailscale) or sharing itself be tracked
+// by MAC in the hub UI.
+func localHostMAC(iface string) string {
+	for _, name := range []string{iface, defaultRouteIface()} {
+		if name == "" {
+			continue
+		}
+		if ifi, err := net.InterfaceByName(name); err == nil && len(ifi.HardwareAddr) == 6 {
+			if m := strings.ToLower(ifi.HardwareAddr.String()); m != "00:00:00:00:00:00" {
+				return m
+			}
+		}
+	}
+	if all, err := net.Interfaces(); err == nil {
+		for _, ifi := range all {
+			if ifi.Flags&net.FlagLoopback != 0 || ifi.Flags&net.FlagUp == 0 || len(ifi.HardwareAddr) != 6 {
+				continue
+			}
+			if m := strings.ToLower(ifi.HardwareAddr.String()); m != "00:00:00:00:00:00" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
 // ifaceIPv4 returns the interface's first IPv4 address and subnet.
 func ifaceIPv4(name string) (net.IP, *net.IPNet, error) {
 	ifi, err := net.InterfaceByName(name)
@@ -230,12 +300,39 @@ type dedup struct {
 
 func newDedup(w time.Duration) *dedup { return &dedup{seen: map[uint64]time.Time{}, window: w} }
 
-func (d *dedup) dup(ip net.IP, port uint16, payload []byte) bool {
+func (d *dedup) key(ip net.IP, port uint16, payload []byte) uint64 {
 	h := fnv.New64a()
 	h.Write(ip.To4())
 	h.Write([]byte{byte(port >> 8), byte(port)})
 	h.Write(payload)
-	k := h.Sum64()
+	return h.Sum64()
+}
+
+func (d *dedup) mark(ip net.IP, port uint16, payload []byte) {
+	if ip == nil || ip.To4() == nil {
+		return
+	}
+	k := d.key(ip, port, payload)
+	now := time.Now()
+	d.mu.Lock()
+	d.seen[k] = now
+	d.mu.Unlock()
+}
+
+func (d *dedup) has(ip net.IP, port uint16, payload []byte) bool {
+	if ip == nil || ip.To4() == nil {
+		return false
+	}
+	k := d.key(ip, port, payload)
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	t, ok := d.seen[k]
+	return ok && now.Sub(t) < d.window
+}
+
+func (d *dedup) dup(ip net.IP, port uint16, payload []byte) bool {
+	k := d.key(ip, port, payload)
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()

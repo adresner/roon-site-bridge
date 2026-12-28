@@ -204,7 +204,13 @@ To share a device, click **Share…** next to it. Give it a name, tick the proto
   on again, and it appears within a minute.
 - **A Roon app:** open it; while it shows *looking for your Roon Core*, it appears in the list.
 - **iPhone and iPad:** on the device, open **Settings → Wi‑Fi → ⓘ** next to the network, and set
-  **Private Wi‑Fi Address** to **Off** (or **Fixed**). Otherwise its address keeps changing.
+  **Private Wi‑Fi Address** to **Off** (or **Fixed**). Otherwise its MAC address keeps changing and
+  you would have to re-share it.
+- **Tailscale / peer-to-peer VPN without subnet routing:** if the Core can't route to the remote
+  LAN subnet directly, but the device itself has a Tailscale/VPN IP (e.g. an iPhone at
+  `100.64.0.5`), click **Edit** next to the device on **Overview**, enter its Tailscale/VPN IP in
+  **VPN / reachable IP (optional)**, and click **Save**. Confirm **Overview** shows `via <VPN-IP>`,
+  then open the Roon app in the foreground and enable the device under **Settings → Audio**.
 - **Or add it by hand:** click **+ Add a device by MAC**. Find the device's MAC address (looks like
   `a4:83:e7:12:34:56`) in your router's list of connected devices.
 
@@ -268,6 +274,8 @@ sudo systemctl restart roon-site-bridge                 # restart it
 | Windows | `%LOCALAPPDATA%\RoonServer\Logs` |
 | macOS | `~/Library/RoonServer/Logs` |
 | Linux | `/var/roon/RoonServer/Logs` |
+
+> For **Tailscale**, co-hosted **Linux / NAS Hub & Roon Server**, and **remote peer-to-peer VPN** setups, see [Troubleshooting & Q&A](QA.md).
 
 ## Reporting a problem
 

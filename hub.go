@@ -252,16 +252,17 @@ func (h *Hub) pushConfig(s *siteState) {
 func (s *siteState) standInFor(ip net.IP) net.IP {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ipStr := ip.String()
 	mac := ""
 	for _, r := range s.report.Endpoints {
 		for _, x := range r.IPs {
-			if x == ip.String() {
+			if x == ipStr {
 				mac = r.MAC
 			}
 		}
 	}
 	for _, e := range s.cfg.Endpoints {
-		if e.MAC == mac && mac != "" && e.StandIn != "" && !e.Paused && e.Has("airplay") {
+		if (e.MAC == mac && mac != "" || e.AdvertiseIP == ipStr) && e.StandIn != "" && !e.Paused && e.Has("airplay") {
 			return net.ParseIP(e.StandIn).To4()
 		}
 	}
@@ -292,6 +293,11 @@ func (s *siteState) endpoints() []Endpoint {
 func (s *siteState) nameForIP(ip string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, e := range s.cfg.Endpoints {
+		if e.AdvertiseIP == ip {
+			return e.Name
+		}
+	}
 	for _, e := range s.report.Endpoints {
 		for _, x := range e.IPs {
 			if x == ip {

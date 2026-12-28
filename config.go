@@ -12,11 +12,12 @@ import (
 // Endpoint is a device at a remote site that is allowed to talk to the Core.
 // Devices are identified by MAC so DHCP address changes don't break the allow-list.
 type Endpoint struct {
-	Name      string   `json:"name"`
-	MAC       string   `json:"mac"`
-	Protocols []string `json:"protocols"`          // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
-	Paused    bool     `json:"paused,omitempty"`   // kept in the list but not shared (not sent to the agent)
-	StandIn   string   `json:"stand_in,omitempty"` // AirPlay: address on the hub's LAN that stands in for this device
+	Name        string   `json:"name"`
+	MAC         string   `json:"mac"`
+	Protocols   []string `json:"protocols"`              // "raat" (Roon Ready, Roon apps), "sonos", "airplay"
+	Paused      bool     `json:"paused,omitempty"`       // kept in the list but not shared (not sent to the agent)
+	StandIn     string   `json:"stand_in,omitempty"`     // AirPlay: address on the hub's LAN that stands in for this device
+	AdvertiseIP string   `json:"advertise_ip,omitempty"` // optional VPN/routable IPv4 reported to the Core instead of the device's LAN IP
 }
 
 func (e Endpoint) Has(proto string) bool {
@@ -120,6 +121,13 @@ func LoadConfigBytes(b []byte, path string) (*Config, error) {
 					return nil, fmt.Errorf("site %s endpoint %s: %w", s.Name, s.Endpoints[j].Name, err)
 				}
 				s.Endpoints[j].MAC = m
+				if adv := strings.TrimSpace(s.Endpoints[j].AdvertiseIP); adv != "" {
+					ip := net.ParseIP(adv).To4()
+					if ip == nil {
+						return nil, fmt.Errorf("site %s endpoint %s: bad advertise_ip %q", s.Name, s.Endpoints[j].Name, adv)
+					}
+					s.Endpoints[j].AdvertiseIP = ip.String()
+				}
 				for _, p := range s.Endpoints[j].Protocols {
 					if !validProto(p) {
 						return nil, fmt.Errorf("site %s endpoint %s: unknown protocol %q (use raat, sonos or airplay)", s.Name, s.Endpoints[j].Name, p)

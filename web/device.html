@@ -12,6 +12,8 @@
     <label>Name <input name="name" value="{{.Name}}" maxlength="60" required placeholder="e.g. Living Room Mac"></label>
     <label>MAC address <input name="mac" value="{{.MAC}}" class="mono" required placeholder="aa:bb:cc:dd:ee:ff">
       <span class="hint">The bridge follows the device by MAC, so DHCP address changes don't matter. iPhones: set Private Wi‑Fi Address to Fixed or Off for this network.</span></label>
+    <label>VPN / reachable IP <span class="muted">(optional)</span> <input name="advertise_ip" value="{{.AdvertiseIP}}" class="mono" placeholder="e.g. 100.64.0.5">
+      <span class="hint">Leave blank on a routed site-to-site VPN. Set this to the device's Tailscale/VPN IP when the Core cannot route to this site's LAN subnet directly.</span></label>
     <fieldset>
       <legend>Protocols</legend>
       {{$p := .Protocols}}

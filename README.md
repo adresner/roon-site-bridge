@@ -127,7 +127,7 @@ clock drift, key mismatches, and shared devices that can't be found.
 
 ## Troubleshooting
 
-See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting). In short:
+See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting) and [Troubleshooting & Q&A](docs/QA.md). In short:
 
 1. **Overview → Needs attention** first.
 2. **Roon's own log** says why it ignores a device. On the Core:

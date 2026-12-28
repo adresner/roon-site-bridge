@@ -271,10 +271,10 @@ func (w *webUI) logout(rw http.ResponseWriter, r *http.Request, _ *session) {
 // --- views ---
 
 type epView struct {
-	Name, MAC, LastHeard, StandIn string
-	IPs                           []string
-	Protocols                     []string
-	Heard, Paused                 bool
+	Name, MAC, LastHeard, StandIn, AdvertiseIP string
+	IPs                                        []string
+	Protocols                                  []string
+	Heard, Paused                              bool
 }
 
 type siteView struct {
@@ -304,7 +304,7 @@ func (w *webUI) sites() []siteView {
 			for _, p := range e.Protocols {
 				shared[e.MAC+"/"+p] = true
 			}
-			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never", Paused: e.Paused, StandIn: e.StandIn}
+			ev := epView{Name: e.Name, MAC: e.MAC, Protocols: e.Protocols, LastHeard: "never", Paused: e.Paused, StandIn: e.StandIn, AdvertiseIP: e.AdvertiseIP}
 			if r, ok := rep[e.MAC]; ok {
 				ev.IPs = r.IPs
 				if r.LastSeenSec >= 0 {
@@ -432,7 +432,7 @@ func (w *webUI) devicePage(rw http.ResponseWriter, r *http.Request, s *session) 
 	if q.Get("edit") == "1" {
 		for _, e := range st.endpoints() {
 			if e.MAC == mac {
-				data["Edit"], data["OrigMAC"], data["Name"], data["MAC"], data["Protocols"] = true, e.MAC, e.Name, e.MAC, e.Protocols
+				data["Edit"], data["OrigMAC"], data["Name"], data["MAC"], data["Protocols"], data["AdvertiseIP"] = true, e.MAC, e.Name, e.MAC, e.Protocols, e.AdvertiseIP
 			}
 		}
 		if data["Edit"] == nil {
@@ -445,7 +445,7 @@ func (w *webUI) devicePage(rw http.ResponseWriter, r *http.Request, s *session) 
 		// Adding a protocol to a device that's already shared: edit that entry instead.
 		for _, e := range st.endpoints() {
 			if e.MAC != "" && e.MAC == mac {
-				data["Edit"], data["OrigMAC"], data["Name"] = true, e.MAC, e.Name
+				data["Edit"], data["OrigMAC"], data["Name"], data["AdvertiseIP"] = true, e.MAC, e.Name, e.AdvertiseIP
 				data["Protocols"] = append(append([]string(nil), e.Protocols...), kindProto(q.Get("kind")))
 			}
 		}
@@ -581,6 +581,15 @@ func (w *webUI) deviceSave(rw http.ResponseWriter, r *http.Request, _ *session) 
 		back("That MAC address doesn't look right. Use the form aa:bb:cc:dd:ee:ff.")
 		return
 	}
+	advIP := strings.TrimSpace(r.FormValue("advertise_ip"))
+	if advIP != "" {
+		ip := net.ParseIP(advIP).To4()
+		if ip == nil {
+			back("VPN / reachable IP must be a valid IPv4 address (e.g. 100.64.0.5), or left blank.")
+			return
+		}
+		advIP = ip.String()
+	}
 	var protos []string
 	for _, p := range r.Form["protocols"] {
 		if validProto(p) {
@@ -591,7 +600,7 @@ func (w *webUI) deviceSave(rw http.ResponseWriter, r *http.Request, _ *session) 
 		back("Pick at least one protocol.")
 		return
 	}
-	ep := Endpoint{Name: name, MAC: mac, Protocols: protos}
+	ep := Endpoint{Name: name, MAC: mac, Protocols: protos, AdvertiseIP: advIP}
 	verb := "shared"
 	err = w.h.editEndpoints(st, func(eps []Endpoint) ([]Endpoint, error) {
 		for _, e := range eps {
