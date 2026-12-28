@@ -24,6 +24,10 @@ func (h *Hub) checks() []finding {
 			out = append(out, finding{"bad", "", fmt.Sprintf("Roon Core %s is not on the hub's network (%s).", c, h.lanNet),
 				"The hub must run on the same network as the Core: it hands discovery to the Core directly. Fix the Core IP in Settings, or move the hub."})
 		}
+		if c.Equal(h.lanIP) && strictLoopbackRPFilter() {
+			out = append(out, finding{"bad", "", fmt.Sprintf("Hub and Roon Core share this host (%s), and Linux rp_filter=1 drops locally delivered discovery packets.", c),
+				"Set loose/off rp_filter on this host: sudo sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.lo.rp_filter=0"})
+		}
 	}
 	if h.cfg.StandInRange == "" {
 		for _, s := range h.sites {

@@ -231,13 +231,18 @@ func initHub(args []string) int {
 		fmt.Fprintln(os.Stderr, "  no Core answered. Is Roon Server running on this network? Set it later in Settings.")
 		ips = []string{"0.0.0.0"}
 	}
+	webListen, err := resolveWebListen("", os.Getenv(webPortEnv))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "init:", err)
+		return 1
+	}
 	pw := randomPassword()
 	hash, err := hashPassword(pw)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "init:", err)
 		return 1
 	}
-	cfg := map[string]any{"role": "hub", "interface": *iface, "tunnel_listen": ":9005", "web_listen": ":8080",
+	cfg := map[string]any{"role": "hub", "interface": *iface, "tunnel_listen": ":9005", "web_listen": webListen,
 		"core_ips": ips, "core_delivery": "unicast", "sites": []Site{}, "admin_password_hash": hash}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	os.MkdirAll(filepath.Dir(*path), 0o755)
@@ -246,7 +251,11 @@ func initHub(args []string) int {
 		return 1
 	}
 	if os.Getenv("RSB_INSTALLER") == "" { // install.sh prints its own summary
-		fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge), then open http://%s:8080\n", *path, ip)
+		if strings.EqualFold(webListen, "off") {
+			fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge).\n", *path)
+		} else {
+			fmt.Fprintf(os.Stderr, "\nWrote %s.\nStart the hub (systemctl enable --now roon-site-bridge), then open http://%s\n", *path, displayAddr(webListen, ip))
+		}
 		fmt.Fprintf(os.Stderr, "Admin password (shown once; change it under Settings):\n")
 	}
 	fmt.Println(pw)

@@ -6,8 +6,55 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 )
+
+const (
+	defaultWebPort = "8080"
+	webPortEnv     = "RSB_WEB_PORT"
+)
+
+// resolveWebListen applies an optional RSB_WEB_PORT override (e.g. "9090", ":9090",
+// "10.1.0.20:9090", or "off") on top of base (from config.json), defaulting to ":8080".
+func resolveWebListen(base, env string) (string, error) {
+	w := strings.TrimSpace(base)
+	if w == "" {
+		w = ":" + defaultWebPort
+	}
+	v := strings.TrimSpace(env)
+	if v == "" {
+		return w, nil
+	}
+	if strings.EqualFold(v, "off") {
+		return "off", nil
+	}
+	if strings.Contains(v, ":") {
+		host, port, err := net.SplitHostPort(v)
+		if err != nil {
+			return "", fmt.Errorf("%s=%q: must be a port (e.g. 8080) or host:port", webPortEnv, v)
+		}
+		if err := checkTCPPort(port); err != nil {
+			return "", fmt.Errorf("%s=%q: %w", webPortEnv, v, err)
+		}
+		return net.JoinHostPort(host, port), nil
+	}
+	if err := checkTCPPort(v); err != nil {
+		return "", fmt.Errorf("%s=%q: %w", webPortEnv, v, err)
+	}
+	if host, _, err := net.SplitHostPort(w); err == nil && host != "" {
+		return net.JoinHostPort(host, v), nil
+	}
+	return ":" + v, nil
+}
+
+func checkTCPPort(s string) error {
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("port must be 1-65535")
+	}
+	return nil
+}
 
 // Endpoint is a device at a remote site that is allowed to talk to the Core.
 // Devices are identified by MAC so DHCP address changes don't break the allow-list.
@@ -90,8 +137,9 @@ func LoadConfigBytes(b []byte, path string) (*Config, error) {
 		if c.StatusListen == "" {
 			c.StatusListen = "127.0.0.1:8099"
 		}
-		if c.WebListen == "" {
-			c.WebListen = ":8080"
+		var err error
+		if c.WebListen, err = resolveWebListen(c.WebListen, os.Getenv(webPortEnv)); err != nil {
+			return nil, err
 		}
 		if c.StandInRange != "" {
 			if _, err := parseRange(c.StandInRange); err != nil {

@@ -45,8 +45,10 @@ device over your VPN, as normal routed traffic. The bridge only carries discover
    curl -fsSL https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh | sudo sh
    ```
    (No curl: `wget -qO- … | sudo sh`. Already root: leave out `sudo`.) It installs the latest release,
-   finds your Core, and prints the web admin address and password.
-2. Open **http://HUB-IP:8080**. Under **Settings**, check the Core, and for remote AirPlay set
+   finds your Core, and prints the web admin address and password. On Linux machines without systemd,
+   the script asks whether to download `roon-site-bridge` and `hub.example.json` into the current
+   directory and prints instructions to initialize and start the hub manually.
+2. Open **http://HUB-IP:8080** (change the port with `RSB_WEB_PORT=8090`, e.g. `... | sudo RSB_WEB_PORT=8090 sh` or at runtime `RSB_WEB_PORT=8090 roon-site-bridge`). Under **Settings**, check the Core, and for remote AirPlay set
    **stand-in addresses** (see below).
 3. **Sites → Add a site:** a name, and the agent box's IP. Run the one-line command it shows on that box.
 4. **Overview:** click **Share…** on the devices you want, then enable them in Roon (**Settings → Audio**).
@@ -125,6 +127,27 @@ clock drift, key mismatches, and shared devices that can't be found.
 - The agent install command contains that site's key; treat it like a password. **Sites → New key**
   invalidates it.
 
+## Managing the service (hub & agent)
+
+Both the hub and agents run under the same systemd service name (`roon-site-bridge`). Omit `sudo` if you are already root.
+
+**Linux (systemd):**
+```sh
+sudo systemctl start roon-site-bridge                   # start
+sudo systemctl stop roon-site-bridge                    # stop
+sudo systemctl restart roon-site-bridge                 # restart
+sudo systemctl status roon-site-bridge                  # service status
+sudo journalctl -u roon-site-bridge -n 100 --no-pager   # last 100 log lines
+sudo journalctl -u roon-site-bridge -f                  # follow live logs
+```
+
+**Hub runtime status** (sites, shared devices, last heard — hub only):
+```sh
+sudo /opt/roon-site-bridge/roon-site-bridge status
+```
+
+*(On Linux machines without systemd where you run the binary manually: start with `sudo nohup ./roon-site-bridge -config ./config.json > ./roon-site-bridge.log 2>&1 &`, stop with `sudo pkill roon-site-bridge`, check with `ps aux | grep roon-site-bridge` / `./roon-site-bridge status`, and view logs with `tail -f ./roon-site-bridge.log`.)*
+
 ## Troubleshooting
 
 See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting). In short:
@@ -132,7 +155,7 @@ See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting). In
 1. **Overview → Needs attention** first.
 2. **Roon's own log** says why it ignores a device. On the Core:
    `RoonServer/Logs/RoonServer_log.txt`, then grep `mdns/discovery`, `airplay`, `sonos`, `autodetect`.
-3. `roon-site-bridge status` on the hub; `journalctl -u roon-site-bridge` on any box.
+3. Check status and logs using the service commands above.
 4. **Settings → Advanced → Debug logging** logs every forwarded packet.
 
 Roon Ready devices and connected apps are quiet once connected. Zero traffic is normal while idle.

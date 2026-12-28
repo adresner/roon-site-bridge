@@ -146,7 +146,8 @@ Hub interface eth0 (192.168.1.20, network 192.168.1.0/24). Looking for Roon Core
 | `sudo: command not found` | You're already root (normal in Proxmox containers). Paste the command again **without** `sudo` at the end: `… \| sh` |
 | `curl: command not found` | Use this instead: `wget -qO- https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh \| sudo sh` |
 | `no Core answered` | The box isn't on the same network as the Core, or Roon Server isn't running. You can set the Core's IP later in the web admin. |
-| `something already uses port 8080` | Another program on this box uses the web admin's port. Use a box that doesn't run anything else. |
+| `something already uses port 8080` | Another program on this box uses port 8080. Re-run with a different port, e.g. `… \| sudo RSB_WEB_PORT=8090 sh`, or set `RSB_WEB_PORT=8090` / `web_listen` in `config.json`. |
+| `systemd is not available on this Linux machine` | Your Linux device (e.g. QNAP NAS, Alpine, OpenWrt, or container) does not run systemd. Answer `y` when prompted to download `roon-site-bridge` and `hub.example.json` to the current directory, then follow the printed steps to run `init` and start the hub manually. |
 
 ## Step 5: First look at the web admin
 
@@ -251,12 +252,25 @@ It stops the service and removes everything. A copy of your settings is kept at
 | Can't open the web admin | Use the hub's IP and port 8080: `http://HUB-IP:8080`. On the hub, run `systemctl status roon-site-bridge`. |
 | Forgot the admin password | On the hub: `sudo /opt/roon-site-bridge/roon-site-bridge passwd -random`. It prints a new one. |
 
-**Useful commands** (on the hub or an agent; drop `sudo` if you're root):
+**Managing hub & agent (start, stop, restart, status, logs)** — drop `sudo` if you're root:
 
-```
-sudo /opt/roon-site-bridge/roon-site-bridge status      # hub only: sites, devices, last heard
-sudo journalctl -u roon-site-bridge -n 100 --no-pager   # the last 100 log lines
-sudo systemctl restart roon-site-bridge                 # restart it
+```sh
+# Linux (systemd) — works for both hub and agent
+sudo systemctl start roon-site-bridge                   # start
+sudo systemctl stop roon-site-bridge                    # stop
+sudo systemctl restart roon-site-bridge                 # restart
+sudo systemctl status roon-site-bridge                  # service status
+sudo journalctl -u roon-site-bridge -n 100 --no-pager   # last 100 log lines
+sudo journalctl -u roon-site-bridge -f                  # follow live logs
+
+# Linux without systemd (manual run in current directory)
+sudo nohup ./roon-site-bridge -config ./config.json > ./roon-site-bridge.log 2>&1 &  # start in background
+sudo pkill roon-site-bridge                                                          # stop
+ps aux | grep roon-site-bridge                                                       # check process
+tail -f ./roon-site-bridge.log                                                       # follow live logs
+
+# Hub runtime status (sites, shared devices, last heard — hub only)
+sudo /opt/roon-site-bridge/roon-site-bridge status
 ```
 
 **Roon's own log** says why it ignores a device. Look for lines with the device's IP or name in

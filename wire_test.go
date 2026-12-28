@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"log"
 	"net"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,5 +114,143 @@ func TestFragmentIPv4(t *testing.T) {
 	}
 	if f := fragmentIPv4(pkt[:100], 1500); len(f) != 1 || len(f[0]) != 100 {
 		t.Fatal("small packet must pass unchanged")
+	}
+}
+
+func TestAgentInstallTemplateRenders(t *testing.T) {
+	var b bytes.Buffer
+	err := installTmpl.Execute(&b, map[string]string{
+		"Site": "Office", "SitePath": "Office", "Hub": "http://10.1.0.20:8080", "Token": "deadbeef",
+		"AgentIP": "10.2.0.14", "Arch": "arm64", "Unit": serviceUnit,
+		"Version": version, "ReleaseBase": releaseBase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{"systemctl", "Installed files:", "$SERVICE_FILE"} {
+		if !bytes.Contains([]byte(s), []byte(want)) {
+			t.Fatalf("rendered agent installer missing %q", want)
+		}
+	}
+	cmd := exec.Command("sh", "-n")
+	cmd.Stdin = strings.NewReader(s)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("rendered agent installer failed sh -n: %v\n%s", err, out)
+	}
+}
+
+func TestResolveWebListen(t *testing.T) {
+	cases := []struct {
+		base, env, want string
+		wantErr         bool
+	}{
+		{"", "", ":8080", false},
+		{":9000", "", ":9000", false},
+		{"", "8090", ":8090", false},
+		{":8080", "8090", ":8090", false},
+		{"10.1.0.20:8080", "8090", "10.1.0.20:8090", false},
+		{"off", "8090", ":8090", false},
+		{":8080", ":8090", ":8090", false},
+		{":8080", "127.0.0.1:8090", "127.0.0.1:8090", false},
+		{":8080", "off", "off", false},
+		{":8080", "0", "", true},
+		{":8080", "70000", "", true},
+		{":8080", "abc", "", true},
+		{":8080", ":abc", "", true},
+	}
+	for _, tc := range cases {
+		got, err := resolveWebListen(tc.base, tc.env)
+		if tc.wantErr {
+			if err == nil {
+				t.Errorf("resolveWebListen(%q, %q) = %q, want error", tc.base, tc.env, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("resolveWebListen(%q, %q) = (%q, %v), want (%q, nil)", tc.base, tc.env, got, err, tc.want)
+		}
+	}
+}
+
+func TestLoadConfigWebPortEnv(t *testing.T) {
+	raw := []byte(`{"role":"hub","core_ips":["10.1.0.15"],"web_listen":":8080"}`)
+	t.Setenv(webPortEnv, "8091")
+	cfg, err := LoadConfigBytes(raw, "test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WebListen != ":8091" {
+		t.Fatalf("got WebListen=%q, want :8091", cfg.WebListen)
+	}
+	t.Setenv(webPortEnv, "notaport")
+	if _, err := LoadConfigBytes(raw, "test.json"); err == nil {
+		t.Fatal("expected error for invalid RSB_WEB_PORT")
+	}
+}
+
+func TestAgentObservability(t *testing.T) {
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	key := bytes.Repeat([]byte{9}, 32)
+	start := time.Now().Add(-35 * time.Second)
+	a := &Agent{
+		cfg:     &Config{Site: "Office"},
+		key:     key,
+		hub:     &net.UDPAddr{IP: net.IPv4(192, 168, 22, 249), Port: 9005},
+		started: start,
+		eps:     map[string]*epState{},
+	}
+
+	// 1. Valid packet arriving from asymmetric VPN IP (100.64.0.2 instead of 192.168.22.249):
+	// should log an actionable hub_address warning once, then rate-limit.
+	now := time.Now()
+	validPkt := Encode(key, &Msg{Type: TypeConfig, Time: now, Payload: []byte(`{"endpoints":[]}`)})
+	wrongSrc := &net.UDPAddr{IP: net.IPv4(100, 64, 0, 2), Port: 9005}
+	a.handleTunnelPacket(wrongSrc, validPkt, now)
+	a.handleTunnelPacket(wrongSrc, validPkt, now.Add(5*time.Second)) // rate-limited
+	got := logs.String()
+	if !strings.Contains(got, "ignoring valid hub packet from 100.64.0.2 (configured hub is 192.168.22.249)") ||
+		!strings.Contains(got, "Set hub_address to 100.64.0.2") {
+		t.Fatalf("unexpected mismatch log: %q", got)
+	}
+	if strings.Count(got, "ignoring valid hub packet") != 1 {
+		t.Fatalf("expected rate-limited single log, got %q", got)
+	}
+	if !a.lastHubRx.IsZero() {
+		t.Fatal("mismatched source packet must not update lastHubRx")
+	}
+
+	// After 30s rate-limit window, an unauthenticated packet from another IP logs a generic warning.
+	logs.Reset()
+	a.handleTunnelPacket(&net.UDPAddr{IP: net.IPv4(10, 0, 0, 9), Port: 9005}, []byte("garbage"), now.Add(31*time.Second))
+	if !strings.Contains(logs.String(), "ignoring packet from unexpected source 10.0.0.9") {
+		t.Fatalf("expected generic unexpected source log, got %q", logs.String())
+	}
+
+	// 2. checkHubReplyTimeout must trigger when lastHubRx is zero after >=30s since startup.
+	if warn, _, never := a.checkHubReplyTimeout(start.Add(20 * time.Second)); warn || !never {
+		t.Fatalf("unexpected warn at 20s: warn=%v never=%v", warn, never)
+	}
+	if warn, _, never := a.checkHubReplyTimeout(start.Add(35 * time.Second)); !warn || !never {
+		t.Fatalf("expected initial timeout warn at 35s: warn=%v never=%v", warn, never)
+	}
+	// Must not repeat while still unheard.
+	if warn, _, _ := a.checkHubReplyTimeout(start.Add(45 * time.Second)); warn {
+		t.Fatal("expected single warning until hub replies")
+	}
+	// Once a valid packet from the configured hub arrives, timeout resets.
+	a.handleTunnelPacket(&net.UDPAddr{IP: net.IPv4(192, 168, 22, 249), Port: 9005}, validPkt, start.Add(50*time.Second))
+	if a.lastHubRx.IsZero() || a.noReplyWarned {
+		t.Fatal("valid hub packet should record lastHubRx and clear noReplyWarned")
+	}
+	if warn, _, never := a.checkHubReplyTimeout(start.Add(70 * time.Second)); warn || never {
+		t.Fatalf("unexpected warn 20s after reply: warn=%v never=%v", warn, never)
+	}
+	if warn, _, never := a.checkHubReplyTimeout(start.Add(85 * time.Second)); !warn || never {
+		t.Fatalf("expected post-reply timeout warn at 35s: warn=%v never=%v", warn, never)
 	}
 }

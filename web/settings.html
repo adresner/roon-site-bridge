@@ -44,7 +44,7 @@
             <option value="broadcast" {{if eq .Delivery "broadcast"}}selected{{end}}>Broadcast on the Core's LAN (shares remote devices with every app there)</option>
           </select></label>
         <label>Web admin address <input name="web_listen" value="{{.WebListen}}" class="mono">
-          <span class="hint">e.g. :8080 for all interfaces, or 10.1.0.20:8080. "off" disables the web admin (careful).</span></label>
+          <span class="hint">e.g. :8080 for all interfaces, or 10.1.0.20:8080. "off" disables the web admin (careful).{{if .WebPortEnv}} Currently overridden by environment variable <code>RSB_WEB_PORT={{.WebPortEnv}}</code>.{{end}}</span></label>
         <label class="check"><input type="checkbox" name="debug" {{if .Debug}}checked{{end}}>
           <span>Debug logging <span class="hint">(every forwarded packet in the journal; noisy)</span></span></label>
         <p class="hint">Tunnel port: UDP {{.Tunnel}} (change in the config file; every agent must be reinstalled afterwards). Config file: <span class="mono">{{.CfgPath}}</span></p>

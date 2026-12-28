@@ -61,6 +61,8 @@ type Agent struct {
 	lastUpdateTry time.Time
 	updateStatus  string
 	lastHubRx     time.Time
+	noReplyWarned bool
+	lastSrcWarn   time.Time
 	lastARP       time.Time
 	lastSweep     time.Time
 
@@ -170,24 +172,42 @@ func (a *Agent) tunnelLoop() {
 		if err != nil {
 			log.Fatalf("[agent] tunnel read: %v", err)
 		}
-		if !src.IP.Equal(a.hub.IP) {
-			continue
-		}
-		m, err := Decode(a.key, buf[:n], time.Now())
-		if err != nil {
-			a.logf("rejected packet from hub: %v", err)
-			continue
-		}
+		a.handleTunnelPacket(src, buf[:n], time.Now())
+	}
+}
+
+func (a *Agent) handleTunnelPacket(src *net.UDPAddr, pkt []byte, now time.Time) {
+	if !src.IP.Equal(a.hub.IP) {
 		a.mu.Lock()
-		a.lastHubRx = time.Now()
-		a.mu.Unlock()
-		switch m.Type {
-		case TypeConfig:
-			a.applyConfig(m.Payload)
-		case TypeDiscovery:
-			a.discIn.Add(1)
-			a.deliverToEndpoints(m)
+		shouldWarn := a.lastSrcWarn.IsZero() || now.Sub(a.lastSrcWarn) >= 30*time.Second
+		if shouldWarn {
+			a.lastSrcWarn = now
 		}
+		a.mu.Unlock()
+		if shouldWarn {
+			if _, err := Decode(a.key, pkt, now); err == nil {
+				a.logf("WARNING: ignoring valid hub packet from %s (configured hub is %s) — asymmetric VPN/Tailscale routing? Set hub_address to %s in hub Settings and update this agent's config", src.IP, a.hub.IP, src.IP)
+			} else {
+				a.logf("ignoring packet from unexpected source %s (expected hub %s)", src.IP, a.hub.IP)
+			}
+		}
+		return
+	}
+	m, err := Decode(a.key, pkt, now)
+	if err != nil {
+		a.logf("rejected packet from hub: %v", err)
+		return
+	}
+	a.mu.Lock()
+	a.lastHubRx = now
+	a.noReplyWarned = false
+	a.mu.Unlock()
+	switch m.Type {
+	case TypeConfig:
+		a.applyConfig(m.Payload)
+	case TypeDiscovery:
+		a.discIn.Add(1)
+		a.deliverToEndpoints(m)
 	}
 }
 
@@ -562,14 +582,38 @@ func (a *Agent) report() map[string]any {
 	}
 }
 
+func (a *Agent) checkHubReplyTimeout(now time.Time) (warn bool, waited time.Duration, never bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastHubRx.IsZero() {
+		waited = now.Sub(a.started)
+		if waited >= 30*time.Second && !a.noReplyWarned {
+			a.noReplyWarned = true
+			return true, waited, true
+		}
+		return false, 0, true
+	}
+	waited = now.Sub(a.lastHubRx)
+	if waited < 30*time.Second {
+		a.noReplyWarned = false
+		return false, 0, false
+	}
+	if !a.noReplyWarned {
+		a.noReplyWarned = true
+		return true, waited, false
+	}
+	return false, 0, false
+}
+
 func (a *Agent) sendHeartbeat() {
 	p, _ := json.Marshal(a.report())
 	a.tun.WriteToUDP(Encode(a.key, &Msg{Type: TypeHeartbeat, Payload: p}), a.hub)
-	a.mu.Lock()
-	last := a.lastHubRx
-	a.mu.Unlock()
-	if since := time.Since(last); time.Since(a.started) > 30*time.Second && since > 30*time.Second && since < 41*time.Second {
-		a.logf("no reply from hub %s for 30s (check hub, VPN, keys, clocks)", a.hub)
+	if warn, waited, never := a.checkHubReplyTimeout(time.Now()); warn {
+		if never {
+			a.logf("no reply from hub %s after %s since startup (check hub_address, VPN return path, keys, clocks)", a.hub, waited.Round(time.Second))
+		} else {
+			a.logf("no reply from hub %s for %s (check hub, VPN, keys, clocks)", a.hub, waited.Round(time.Second))
+		}
 	}
 }
 

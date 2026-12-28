@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -362,7 +363,8 @@ func (w *webUI) settings(rw http.ResponseWriter, r *http.Request, s *session) {
 	data := map[string]any{
 		"Cores": strings.Join(w.h.cfg.CoreIPs, ", "), "Delivery": w.h.cfg.CoreDelivery, "Interface": w.h.cfg.Interface,
 		"Interfaces": ifs, "LanIP": w.h.lanIP.String(), "LanNet": w.h.lanNet.String(), "Tunnel": portOf(w.h.cfg.TunnelListen),
-		"CfgPath": w.h.cfgPath, "Debug": w.h.cfg.Debug, "WebListen": w.h.cfg.WebListen, "HubAddress": w.h.cfg.HubAddress,
+		"CfgPath": w.h.cfgPath, "Debug": w.h.cfg.Debug, "WebListen": w.h.cfg.WebListen, "WebPortEnv": strings.TrimSpace(os.Getenv(webPortEnv)),
+		"HubAddress": w.h.cfg.HubAddress,
 		"StandInRange": w.h.cfg.StandInRange, "AutoUpdate": w.h.cfg.AgentAutoUpdate == nil || *w.h.cfg.AgentAutoUpdate,
 		"Msg": r.URL.Query().Get("msg"), "Err": r.URL.Query().Get("err"),
 	}

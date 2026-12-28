@@ -359,4 +359,15 @@ func macOf(dev string, ip net.IP) net.HardwareAddr {
 	return nil
 }
 
+// strictLoopbackRPFilter reports whether Linux's rp_filter will drop spoofed raw packets
+// delivered locally via lo (which happens when the hub runs on the same host as the Core).
+func strictLoopbackRPFilter() bool {
+	for _, p := range []string{"/proc/sys/net/ipv4/conf/all/rp_filter", "/proc/sys/net/ipv4/conf/lo/rp_filter"} {
+		if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == "1" {
+			return true
+		}
+	}
+	return false
+}
+
 func setBroadcast(fd int) { syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1) }
