@@ -23,6 +23,9 @@ import (
 //go:embed roon-site-bridge.service
 var serviceUnit string
 
+//go:embed com.roon-site-bridge.plist
+var launchdPlist string
+
 var siteNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$`)
 
 // --- restart page: shown while the hub restarts to apply saved settings ---
@@ -181,7 +184,7 @@ func (w *webUI) sitesPage(rw http.ResponseWriter, r *http.Request, s *session) {
 	w.render(rw, "sites", s, map[string]any{
 		"Sites": rows, "Msg": q.Get("msg"), "Err": q.Get("err"), "Show": q.Get("show"),
 		"HubVersion": version, "TunnelPort": portOf(w.h.cfg.TunnelListen), "HubLAN": w.h.lanNet.String(),
-		"Arch": runtime.GOARCH, "WebURL": w.h.webURL(),
+		"OS": runtime.GOOS, "Arch": runtime.GOARCH, "WebURL": w.h.webURL(),
 		"FormName": q.Get("name"), "FormAgent": q.Get("agent"),
 	})
 }
@@ -264,7 +267,7 @@ func (w *webUI) siteSave(rw http.ResponseWriter, r *http.Request, _ *session) {
 }
 
 func (w *webUI) siteDelete(rw http.ResponseWriter, r *http.Request, _ *session) {
-	w.editSites(rw, r, r.FormValue("site"), "Removed site %s. Its agent will stop working; uninstall it there with: systemctl disable --now roon-site-bridge",
+	w.editSites(rw, r, r.FormValue("site"), "Removed site %s. Its agent will stop working; uninstall it there with: curl -fsSL https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh | sudo sh -s uninstall",
 		func(sites []Site, i int) []Site { return append(sites[:i], sites[i+1:]...) })
 }
 
@@ -330,7 +333,7 @@ func (w *webUI) agentConfig(rw http.ResponseWriter, r *http.Request) {
 	}
 	iface := r.URL.Query().Get("iface")
 	if iface == "" {
-		iface = "eth0"
+		iface = defaultIfaceName()
 	}
 	_, port, _ := net.SplitHostPort(w.h.cfg.TunnelListen)
 	cfg := map[string]any{"role": "agent", "site": st.cfg.Name, "interface": iface, "tunnel_listen": ":" + portOf(st.cfg.Agent),
@@ -360,8 +363,13 @@ func (w *webUI) agentBinary(rw http.ResponseWriter, r *http.Request) {
 	if w.agentSite(rw, r) == nil {
 		return
 	}
+	exe, err := selfExecutablePath()
+	if err != nil {
+		http.Error(rw, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	rw.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeFile(rw, r, "/proc/self/exe") // the running binary, matching the reported version
+	http.ServeFile(rw, r, exe) // the running binary, matching the reported version
 }
 
 var installTmpl = template.Must(template.New("install").Parse(`#!/bin/sh
@@ -380,33 +388,53 @@ die() { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 # fetch URL FILE: curl or wget, whichever this box has.
 if command -v curl >/dev/null; then fetch() { curl -fsSL "$1" -o "$2"; }
 elif command -v wget >/dev/null; then fetch() { wget -q "$1" -O "$2"; }
-else die "needs curl or wget (apt install curl)"; fi
-command -v systemctl >/dev/null || die "this installer needs systemd"
+else die "needs curl or wget"; fi
+
+case "$(uname -s)" in
+  Linux)  OS=linux ;;
+  Darwin) OS=darwin ;;
+  *) die "unsupported OS $(uname -s): builds exist for Linux and macOS" ;;
+esac
+
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   aarch64|arm64) ARCH=arm64 ;;
-  armv7*|armv8l) ARCH=arm ;;
-  *) die "unsupported CPU $(uname -m): builds exist for x86_64, arm64 and armv7" ;;
+  armv7*|armv8l)
+    [ "$OS" = linux ] || die "unsupported CPU $(uname -m) on $OS"
+    ARCH=arm ;;
+  *) die "unsupported CPU $(uname -m): builds exist for x86_64, arm64 and Linux armv7" ;;
 esac
 
-IFACE=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
-[ -n "$IFACE" ] || die "no default route; which network interface faces the LAN?"
-if ! ip -4 addr show dev "$IFACE" | grep -q "inet $AGENT_IP/"; then
-  say "WARNING: this box's $IFACE doesn't have $AGENT_IP, the agent address the hub expects."
-  say "         The hub only accepts this agent from $AGENT_IP. Fix it under Sites if needed."
+if [ "$OS" = linux ]; then
+  command -v systemctl >/dev/null || die "this installer needs systemd"
+  IFACE=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+  [ -n "$IFACE" ] || die "no default route; which network interface faces the LAN?"
+  if ! ip -4 addr show dev "$IFACE" | grep -q "inet $AGENT_IP/"; then
+    say "WARNING: this box's $IFACE doesn't have $AGENT_IP, the agent address the hub expects."
+    say "         The hub only accepts this agent from $AGENT_IP. Fix it under Sites if needed."
+  fi
+  check_sha() { sha256sum -c - >/dev/null; }
+else
+  IFACE=$(/sbin/route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')
+  [ -n "$IFACE" ] || die "no default route; which network interface faces the LAN?"
+  if ! /sbin/ifconfig "$IFACE" 2>/dev/null | grep -q "inet $AGENT_IP "; then
+    say "WARNING: this Mac's $IFACE doesn't have $AGENT_IP, the agent address the hub expects."
+    say "         The hub only accepts this agent from $AGENT_IP. Fix it under Sites if needed."
+  fi
+  check_sha() { shasum -a 256 -c - >/dev/null; }
 fi
 
 mkdir -p "$DIR"
-if [ "$ARCH" != '{{.Arch}}' ]; then
-  # The hub runs on a different CPU (e.g. a PC hub and a Raspberry Pi agent): fetch this box's
-  # build of the hub's version from GitHub Releases and check it against SHA256SUMS.
+if [ "$OS" != '{{.OS}}' ] || [ "$ARCH" != '{{.Arch}}' ]; then
+  # The hub runs on a different OS or CPU: fetch this machine's build of the hub's version
+  # from GitHub Releases and check it against SHA256SUMS.
   REL=$ARCH; [ "$ARCH" = arm ] && REL=armv7
-  NAME="roon-site-bridge-linux-$REL.tar.gz"
-  say "This box is $REL, the hub is {{.Arch}}: downloading v{{.Version}} for $REL from GitHub"
+  NAME="roon-site-bridge-$OS-$REL.tar.gz"
+  say "This machine is $OS/$REL, the hub is {{.OS}}/{{.Arch}}: downloading v{{.Version}} from GitHub"
   T=$(mktemp -d)
   fetch "{{.ReleaseBase}}/v{{.Version}}/$NAME" "$T/$NAME" || die "couldn't download $NAME for v{{.Version}} from GitHub (does this box have internet access? is v{{.Version}} a released version?)"
   fetch "{{.ReleaseBase}}/v{{.Version}}/SHA256SUMS" "$T/SHA256SUMS" || die "couldn't download SHA256SUMS from GitHub"
-  (cd "$T" && grep " $NAME\$" SHA256SUMS | sha256sum -c - >/dev/null) || die "checksum of $NAME doesn't match SHA256SUMS"
+  (cd "$T" && grep " $NAME\$" SHA256SUMS | check_sha) || die "checksum of $NAME doesn't match SHA256SUMS"
   tar -xzf "$T/$NAME" -C "$T" roon-site-bridge
   mv "$T/roon-site-bridge" "$DIR/roon-site-bridge.new"
   rm -rf "$T"
@@ -429,14 +457,27 @@ fetch "$HUB/agent/$SITE/config.json?t=$TOKEN&iface=$IFACE" "$DIR/config.json.new
 [ -f "$DIR/config.json" ] && cp "$DIR/config.json" "$DIR/config.json.prev"
 mv "$DIR/config.json.new" "$DIR/config.json"
 
-say "Installing systemd service"
-cat > /etc/systemd/system/roon-site-bridge.service <<'UNIT'
+if [ "$OS" = linux ]; then
+  say "Installing systemd service"
+  cat > /etc/systemd/system/roon-site-bridge.service <<'UNIT'
 {{.Unit}}UNIT
-systemctl daemon-reload
-systemctl enable roon-site-bridge >/dev/null 2>&1
-systemctl restart roon-site-bridge
-sleep 2
-systemctl is-active --quiet roon-site-bridge || { journalctl -u roon-site-bridge -n 20 --no-pager; die "service failed to start"; }
+  systemctl daemon-reload
+  systemctl enable roon-site-bridge >/dev/null 2>&1
+  systemctl restart roon-site-bridge
+  sleep 2
+  systemctl is-active --quiet roon-site-bridge || { journalctl -u roon-site-bridge -n 20 --no-pager; die "service failed to start"; }
+else
+  say "Installing launchd daemon"
+  cat > /Library/LaunchDaemons/com.roon-site-bridge.plist <<'PLISTEOF'
+{{.Plist}}PLISTEOF
+  chown root:wheel /Library/LaunchDaemons/com.roon-site-bridge.plist
+  chmod 644 /Library/LaunchDaemons/com.roon-site-bridge.plist
+  launchctl bootout system/com.roon-site-bridge 2>/dev/null || true
+  launchctl bootstrap system /Library/LaunchDaemons/com.roon-site-bridge.plist
+  launchctl kickstart -k system/com.roon-site-bridge
+  sleep 2
+  launchctl print system/com.roon-site-bridge 2>/dev/null | grep -q "state = running" || { tail -n 20 /var/log/roon-site-bridge.log 2>/dev/null || true; die "service failed to start"; }
+fi
 say "Done: agent v$("$DIR/roon-site-bridge" version) for site {{.Site}} is running. Check the hub's web admin."
 say "Previous version (if any) kept as $DIR/roon-site-bridge.prev"
 `))
@@ -451,7 +492,7 @@ func (w *webUI) agentInstall(rw http.ResponseWriter, r *http.Request) {
 	rw.Header().Set("Cache-Control", "no-store")
 	installTmpl.Execute(rw, map[string]string{
 		"Site": st.cfg.Name, "SitePath": url.PathEscape(st.cfg.Name), "Hub": w.h.webURL(), "Token": installToken(st.key),
-		"AgentIP": host, "Arch": runtime.GOARCH, "Unit": serviceUnit, "Version": version, "ReleaseBase": releaseBase,
+		"AgentIP": host, "OS": runtime.GOOS, "Arch": runtime.GOARCH, "Unit": serviceUnit, "Plist": launchdPlist, "Version": version, "ReleaseBase": releaseBase,
 	})
 	w.h.events.add(st.cfg.Name, "Agent installer for %s fetched by %s", st.cfg.Name, clientIP(r))
 }

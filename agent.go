@@ -90,7 +90,7 @@ func NewAgent(cfg *Config) (*Agent, error) {
 		return nil, fmt.Errorf("tunnel listen: %w", err)
 	}
 	for _, p := range protocols {
-		c, err := listenShared(p.Port)
+		c, err := listenShared(p.Port, p.Group)
 		if err != nil {
 			return nil, fmt.Errorf("%s listen :%d: %w", p.Name, p.Port, err)
 		}

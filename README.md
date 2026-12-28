@@ -16,7 +16,7 @@ site's Apple Music or Home app.
 
 ```
  Core's site                                   Remote site (one agent per site)
- Roon Core ◄── hub (Linux box, same LAN) ◄═══ VPN, UDP 9005 ═══► agent (Linux box) ──► picked devices
+ Roon Core ◄── hub (Linux/macOS, same LAN) ◄═══ VPN, UDP 9005 ═══► agent (Linux/macOS) ──► picked devices
 ```
 
 Roon finds devices by local broadcast and multicast, which never cross a VPN. The **agent** listens
@@ -30,9 +30,10 @@ device over your VPN, as normal routed traffic. The bridge only carries discover
   real addresses (no NAT). WireGuard, UniFi Site Magic, IPsec and OpenVPN usually do this;
   Tailscale subnet routers need `--snat-subnet-routes=false`.
 - **Different subnets at each site** (e.g. 192.168.1.x and 192.168.2.x).
-- An always-on **Linux** box with systemd **on the Core's network** (the hub), and one at **each
-  remote site** (an agent): a Raspberry Pi, a Debian/Ubuntu VM, or a Proxmox container
-  (unprivileged works). amd64, arm64 and armv7 are supported, and they can be mixed.
+- An always-on **Linux** (systemd) or **macOS** (launchd, Apple Silicon & Intel) machine **on the
+  Core's network** (the hub), and one at **each remote site** (an agent): a Raspberry Pi, a
+  Debian/Ubuntu VM, a Proxmox container (unprivileged works), or an always-awake Mac (e.g. Mac
+  mini). Linux (`amd64`, `arm64`, `armv7`) and macOS (`arm64`, `amd64`) can be freely mixed.
 - UDP **9005** open between the hub and the agents over the VPN.
 - Clocks within 2 minutes of each other (NTP; Raspberry Pi OS, Debian and Ubuntu do this by default).
 
@@ -56,7 +57,8 @@ or from GitHub Releases if they run on a different CPU (e.g. a Pi agent with a P
 that off under **Settings → Agents update themselves**.
 
 Prefer to build it yourself? `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .`,
-copy it to `/opt/roon-site-bridge/`, run `roon-site-bridge init`, and install `roon-site-bridge.service`.
+copy it to `/opt/roon-site-bridge/`, run `roon-site-bridge init`, and install `roon-site-bridge.service`
+(Linux systemd) or `com.roon-site-bridge.plist` (macOS launchd).
 
 ## Share devices
 
@@ -86,8 +88,10 @@ assigns them automatically. Without stand-ins, remote AirPlay devices show up in
 If you enabled a remote AirPlay device in Roon before setting up stand-ins, restart Roon Server
 once, so it forgets the old address.
 
-The hub needs `nft` (nftables) and `ip` (iproute2), and must be allowed to change its own network
-settings (root, or `NET_ADMIN` in a container). It forwards only stand-in traffic.
+On Linux, the hub needs `nft` (nftables) and `ip` (iproute2), and must be allowed to change its own
+network settings (root, or `NET_ADMIN` in a container). On macOS, it uses the built-in `pfctl`,
+`ifconfig` and `sysctl` (as root via launchd, using its own `com.apple/rsb_standin` PF anchor). It
+forwards only stand-in traffic.
 
 ### Sonos
 
@@ -132,7 +136,8 @@ See the [setup guide's troubleshooting table](docs/SETUP.md#troubleshooting). In
 1. **Overview → Needs attention** first.
 2. **Roon's own log** says why it ignores a device. On the Core:
    `RoonServer/Logs/RoonServer_log.txt`, then grep `mdns/discovery`, `airplay`, `sonos`, `autodetect`.
-3. `roon-site-bridge status` on the hub; `journalctl -u roon-site-bridge` on any box.
+3. `roon-site-bridge status` on the hub; `journalctl -u roon-site-bridge` on Linux or
+   `/var/log/roon-site-bridge.log` on macOS.
 4. **Settings → Advanced → Debug logging** logs every forwarded packet.
 
 Roon Ready devices and connected apps are quiet once connected. Zero traffic is normal while idle.
@@ -142,7 +147,8 @@ Roon Ready devices and connected apps are quiet once connected. Zero traffic is 
 Each update keeps the previous binary as `roon-site-bridge.prev`, and every config change keeps a copy
 in `config-backups/`. Stand-in forwarding is kept while the hub restarts, so updates don't interrupt
 AirPlay. To uninstall (hub or agent): `curl -fsSL https://raw.githubusercontent.com/adresner/roon-site-bridge/main/install.sh | sudo sh -s uninstall`.
-It keeps a copy of the config in `/root/roon-site-bridge-config.json`.
+It keeps a copy of the config in `/root/roon-site-bridge-config.json` (Linux) or
+`/var/root/roon-site-bridge-config.json` (macOS).
 
 ## License
 

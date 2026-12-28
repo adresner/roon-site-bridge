@@ -74,7 +74,7 @@ func LoadConfigBytes(b []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if c.Interface == "" {
-		c.Interface = "eth0"
+		c.Interface = defaultIfaceName()
 	}
 	if c.TunnelListen == "" {
 		c.TunnelListen = ":9005"

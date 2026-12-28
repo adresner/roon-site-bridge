@@ -5,7 +5,7 @@
 
 <section class="card">
   <h1>Sites</h1>
-  <p class="muted small">Each remote site runs an <strong>agent</strong> on an always-on Linux box (LXC, VM, Raspberry Pi…) on that site's network.
+  <p class="muted small">Each remote site runs an <strong>agent</strong> on an always-on Linux or macOS machine (LXC, VM, Raspberry Pi, Mac mini…) on that site's network.
   The hub ({{.HubLAN}}) talks to agents over the VPN on UDP {{.TunnelPort}}. Devices to share are picked on the Overview page.</p>
 
   {{range .Sites}}
@@ -24,8 +24,8 @@
       <pre class="cmd" tabindex="0">{{.InstallWget}}</pre>
       <p class="hint">"sudo: command not found"? You're already root (common in Proxmox containers): delete <code>sudo</code> from the end of the command.</p>
       <p class="hint">It downloads the agent, detects the network interface, writes the config with this site's key,
-        and installs a systemd service. Re-run it any time to update. This hub is <strong>{{$.Arch}}</strong>; an agent on a
-        different CPU (e.g. a Raspberry Pi) downloads its own build from GitHub Releases, so it needs internet access.
+        and installs a system service (systemd on Linux, launchd on macOS). Re-run it any time to update. This hub is <strong>{{$.OS}}/{{$.Arch}}</strong>; an agent on a
+        different OS or CPU (e.g. a Raspberry Pi or Mac) downloads its own build from GitHub Releases, so it needs internet access.
         The command contains this site's key, so treat it like a password.</p>
       {{if .Outdated}}<p class="warn small">This agent runs v{{.Version}}; this hub needs at least v{{$.MinAgent}}. Run the command above to update.</p>
       {{else if and .Version (ne .Version $.HubVersion)}}<p class="hint">Agent v{{.Version}}, hub v{{$.HubVersion}}: no agent update needed (the newer hub changes don't affect agents). Updating anyway is harmless.</p>{{end}}
@@ -62,7 +62,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Site name <input name="name" value="{{.FormName}}" required maxlength="32" placeholder="e.g. Cabin"></label>
     <label>Agent address <input name="agent" value="{{.FormAgent}}" required class="mono" placeholder="e.g. 10.3.0.14">
-      <span class="hint">The IPv4 address of the Linux box that will run the agent at that site. It must be reachable from the hub over your VPN,
+      <span class="hint">The IPv4 address of the Linux or macOS machine that will run the agent at that site. It must be reachable from the hub over your VPN,
         and that site's network must not overlap the hub's ({{.HubLAN}}). Port {{.TunnelPort}} is used if you don't give one.</span></label>
     <button class="primary">Add site</button>
     <p class="hint">Adding a site restarts the hub (a few seconds), then shows the install command for it.</p>

@@ -1,26 +1,25 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"log"
 	"math/rand/v2"
 	"net"
 	"os"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
-// SO_REUSEPORT (Linux value; not exported by package syscall).
-const soReusePort = 0xf
-
 // listenShared binds 0.0.0.0:port with SO_REUSEADDR+SO_REUSEPORT (so it can coexist
-// with other discovery listeners) and SO_BROADCAST.
-func listenShared(port int) (*net.UDPConn, error) {
+// with other discovery listeners) and SO_BROADCAST. If another local process bound
+// 0.0.0.0:port without SO_REUSEPORT (common on macOS for SSDP :1900), it falls back
+// to binding the protocol's multicast group address directly so discovery keeps working.
+func listenShared(port int, group net.IP) (*net.UDPConn, error) {
 	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
 		var serr error
 		err := c.Control(func(fd uintptr) {
@@ -36,6 +35,43 @@ func listenShared(port int) (*net.UDPConn, error) {
 		return serr
 	}}
 	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil && errors.Is(err, syscall.EADDRINUSE) && group != nil {
+		if uc, err2 := listenMulticastGroup(port, group); err2 == nil {
+			log.Printf("[net] 0.0.0.0:%d in use by another process; listening on multicast %s:%d", port, group.To4(), port)
+			return uc, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pc.(*net.UDPConn), nil
+}
+
+// listenMulticastGroup binds a UDP socket directly to a multicast group IP + port.
+// Go's net.ListenConfig rewrites multicast bind addresses to 0.0.0.0, which fails with
+// EADDRINUSE on macOS if another process bound 0.0.0.0:port without SO_REUSEPORT.
+func listenMulticastGroup(port int, group net.IP) (*net.UDPConn, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return nil, err
+	}
+	syscall.CloseOnExec(fd)
+	for _, o := range []int{syscall.SO_REUSEADDR, soReusePort, syscall.SO_BROADCAST} {
+		if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, o, 1); err != nil {
+			syscall.Close(fd)
+			return nil, err
+		}
+	}
+	var sa syscall.SockaddrInet4
+	sa.Port = port
+	copy(sa.Addr[:], group.To4())
+	if err := syscall.Bind(fd, &sa); err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), fmt.Sprintf("udp4-%s:%d", group.To4(), port))
+	pc, err := net.FilePacketConn(f)
+	f.Close() // FilePacketConn duplicates fd
 	if err != nil {
 		return nil, err
 	}
@@ -110,36 +146,6 @@ func broadcastAddr(n *net.IPNet) net.IP {
 		b[i] = ip[i] | ^n.Mask[len(n.Mask)-4+i]
 	}
 	return b
-}
-
-// rawSender sends UDP datagrams with an arbitrary (spoofed) source address.
-// Needs root / CAP_NET_RAW. Used only by the hub, only on its own LAN.
-type rawSender struct {
-	fd  int
-	mtu int
-}
-
-func newRawSender(mtu int) (*rawSender, error) {
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW, syscall.IPPROTO_RAW)
-	if err != nil {
-		return nil, fmt.Errorf("raw socket (needs root/CAP_NET_RAW): %w", err)
-	}
-	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1); err != nil {
-		syscall.Close(fd)
-		return nil, err
-	}
-	return &rawSender{fd: fd, mtu: mtu}, nil
-}
-
-func (r *rawSender) send(src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
-	var sa syscall.SockaddrInet4
-	copy(sa.Addr[:], dst.To4())
-	for _, f := range fragmentIPv4(buildIPv4UDP(src, sport, dst, dport, payload), r.mtu) {
-		if err := syscall.Sendto(r.fd, f, 0, &sa); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // fragmentIPv4 splits an IPv4 packet (20-byte header, as built by buildIPv4UDP) into fragments
@@ -258,29 +264,6 @@ type arpEntry struct {
 	MAC string
 }
 
-// readARP returns complete entries from the kernel neighbor table for one interface.
-func readARP(dev string) ([]arpEntry, error) {
-	f, err := os.Open("/proc/net/arp")
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var out []arpEntry
-	sc := bufio.NewScanner(f)
-	sc.Scan() // header
-	for sc.Scan() {
-		fl := strings.Fields(sc.Text())
-		// IP, HW type, Flags, HW address, Mask, Device
-		if len(fl) < 6 || fl[5] != dev || fl[2] == "0x0" || fl[3] == "00:00:00:00:00:00" {
-			continue
-		}
-		if ip := net.ParseIP(fl[0]).To4(); ip != nil {
-			out = append(out, arpEntry{IP: ip, MAC: strings.ToLower(fl[3])})
-		}
-	}
-	return out, sc.Err()
-}
-
 // sweep sends one tiny datagram to every host in the subnet (UDP discard port 9),
 // which makes the kernel ARP for each address and fills the neighbor table.
 // No privileges needed. Skipped for subnets larger than /22.
@@ -304,39 +287,7 @@ func sweep(n *net.IPNet) {
 	}
 }
 
-// l2Sender sends an IP packet in an Ethernet frame addressed to one MAC. Used to hand the
-// Core a multicast-addressed packet (e.g. an mDNS announcement to 224.0.0.251) that only
-// the Core receives: the frame is unicast, so no other device on the LAN sees it.
-type l2Sender struct {
-	fd      int
-	ifindex int
-	mtu     int
-}
-
-func newL2Sender(iface string) (*l2Sender, error) {
-	ifi, err := net.InterfaceByName(iface)
-	if err != nil {
-		return nil, err
-	}
-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_DGRAM, int(htons(syscall.ETH_P_IP)))
-	if err != nil {
-		return nil, fmt.Errorf("packet socket (needs root/CAP_NET_RAW): %w", err)
-	}
-	return &l2Sender{fd: fd, ifindex: ifi.Index, mtu: ifi.MTU}, nil
-}
-
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
-
-func (l *l2Sender) send(dstMAC net.HardwareAddr, src net.IP, sport uint16, dst net.IP, dport uint16, payload []byte) error {
-	sa := &syscall.SockaddrLinklayer{Protocol: htons(syscall.ETH_P_IP), Ifindex: l.ifindex, Halen: 6}
-	copy(sa.Addr[:], dstMAC)
-	for _, f := range fragmentIPv4(buildIPv4UDP(src, sport, dst, dport, payload), l.mtu) {
-		if err := syscall.Sendto(l.fd, f, 0, sa); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 // macOf looks up an IPv4 neighbor's MAC on dev, poking it once to fill the table if needed.
 func macOf(dev string, ip net.IP) net.HardwareAddr {

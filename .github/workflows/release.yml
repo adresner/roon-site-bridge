@@ -27,6 +27,10 @@ jobs:
             GOOS=linux GOARCH=$a GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .
             tar -czf dist/roon-site-bridge-linux-$n.tar.gz roon-site-bridge roon-site-bridge.service install.sh README.md LICENSE
           done
+          for a in arm64 amd64; do
+            GOOS=darwin GOARCH=$a CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o roon-site-bridge .
+            tar -czf dist/roon-site-bridge-darwin-$a.tar.gz roon-site-bridge com.roon-site-bridge.plist install.sh README.md LICENSE
+          done
           cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish
         env:

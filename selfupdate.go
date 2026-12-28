@@ -21,8 +21,8 @@ import (
 
 // --- hub side: the binary agents install and update from ---
 
-// The hub serves its own *running* binary (/proc/self/exe), so what it offers always matches
-// the version it reports, even if a newer file was already copied over it on disk.
+// The hub serves its own *running* binary, so what it offers always matches the version it
+// reports (on Linux via /proc/self/exe, even if a newer file was already copied over it on disk).
 type selfImage struct {
 	once   sync.Once
 	gz     []byte
@@ -36,7 +36,12 @@ var image selfImage
 
 func (s *selfImage) load() error {
 	s.once.Do(func() {
-		raw, err := os.ReadFile("/proc/self/exe")
+		exe, err := selfExecutablePath()
+		if err != nil {
+			s.err = err
+			return
+		}
+		raw, err := os.ReadFile(exe)
 		if err != nil {
 			s.err = err
 			return
@@ -56,9 +61,18 @@ func (s *selfImage) load() error {
 // updateOffer is sent to agents with their config.
 type updateOffer struct {
 	Version string `json:"version"`
+	OS      string `json:"os,omitempty"` // omitted by older Linux-only hubs -> treated as "linux"
 	Arch    string `json:"arch"`
 	SHA256  string `json:"sha256"`
 	URL     string `json:"url"`
+}
+
+func (o *updateOffer) matchesLocal(goos, goarch string) bool {
+	offerOS := o.OS
+	if offerOS == "" {
+		offerOS = "linux"
+	}
+	return offerOS == goos && o.Arch == goarch
 }
 
 func (h *Hub) offerFor(s *siteState) *updateOffer {
@@ -68,7 +82,7 @@ func (h *Hub) offerFor(s *siteState) *updateOffer {
 	if image.load() != nil {
 		return nil
 	}
-	return &updateOffer{Version: version, Arch: runtime.GOARCH, SHA256: image.sha,
+	return &updateOffer{Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, SHA256: image.sha,
 		URL: fmt.Sprintf("%s/agent/%s/bin.gz?t=%s", h.webURL(), urlPathEscape(s.cfg.Name), installToken(s.key))}
 }
 
@@ -114,11 +128,16 @@ func (a *Agent) selfUpdate(o *updateOffer) error {
 	exe, _ = filepath.EvalSymlinks(exe)
 	tmp := exe + ".new"
 	a.setUpdateStatus("downloading v" + o.Version)
-	if o.Arch != runtime.GOARCH {
-		// The hub runs on a different CPU (e.g. an x86 hub and a Raspberry Pi agent): get this
-		// agent's build of the same version from GitHub Releases instead.
-		a.logf("updating v%s -> v%s from GitHub Releases (hub is %s, this agent is %s)", version, o.Version, o.Arch, runtime.GOARCH)
-		bin, err := fetchRelease(o.Version, releaseArch())
+	if !o.matchesLocal(runtime.GOOS, runtime.GOARCH) {
+		// The hub runs on a different OS or CPU (e.g. a Linux hub and a macOS/Pi agent): get
+		// this agent's build of the same version from GitHub Releases instead.
+		offerOS := o.OS
+		if offerOS == "" {
+			offerOS = "linux"
+		}
+		a.logf("updating v%s -> v%s from GitHub Releases (hub is %s/%s, this agent is %s/%s)",
+			version, o.Version, offerOS, o.Arch, runtime.GOOS, runtime.GOARCH)
+		bin, err := fetchRelease(o.Version, runtime.GOOS, releaseArch())
 		if err != nil {
 			return err
 		}
@@ -183,7 +202,7 @@ func (a *Agent) swapIn(exe, tmp, want string) error {
 
 const releaseBase = "https://github.com/adresner/roon-site-bridge/releases/download"
 
-// releaseArch is this build's name in release file names (linux-amd64, linux-arm64, linux-armv7).
+// releaseArch is this build's name in release file names (amd64, arm64, armv7).
 func releaseArch() string {
 	if runtime.GOARCH == "arm" {
 		return "armv7"
@@ -191,9 +210,9 @@ func releaseArch() string {
 	return runtime.GOARCH
 }
 
-// fetchRelease downloads v<ver> for arch from GitHub Releases, checks the tarball against the
-// release's SHA256SUMS and returns the roon-site-bridge binary from it.
-func fetchRelease(ver, arch string) ([]byte, error) {
+// fetchRelease downloads v<ver> for goos/arch from GitHub Releases, checks the tarball against
+// the release's SHA256SUMS and returns the roon-site-bridge binary from it.
+func fetchRelease(ver, goos, arch string) ([]byte, error) {
 	cl := http.Client{Timeout: 45 * time.Minute}
 	get := func(name string) ([]byte, error) {
 		resp, err := cl.Get(fmt.Sprintf("%s/v%s/%s", releaseBase, ver, name))
@@ -206,7 +225,7 @@ func fetchRelease(ver, arch string) ([]byte, error) {
 		}
 		return io.ReadAll(io.LimitReader(resp.Body, 200<<20))
 	}
-	name := "roon-site-bridge-linux-" + arch + ".tar.gz"
+	name := fmt.Sprintf("roon-site-bridge-%s-%s.tar.gz", goos, arch)
 	sums, err := get("SHA256SUMS")
 	if err != nil {
 		return nil, err

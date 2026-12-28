@@ -21,5 +21,20 @@ jobs:
       - name: Cross-build
         run: |
           for a in amd64 arm64 arm; do
-            GOOS=linux GOARCH=$a GOARM=7 CGO_ENABLED=0 go build -o /dev/null . && echo "$a ok"
+            GOOS=linux GOARCH=$a GOARM=7 CGO_ENABLED=0 go build -o /dev/null . && echo "linux/$a ok"
           done
+          for a in arm64 amd64; do
+            GOOS=darwin GOARCH=$a CGO_ENABLED=0 go build -o /dev/null . && echo "darwin/$a ok"
+          done
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Validate launchd plist
+        run: plutil -lint com.roon-site-bridge.plist

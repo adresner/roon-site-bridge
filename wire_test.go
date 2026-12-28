@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"net"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,12 +76,50 @@ func TestPassword(t *testing.T) {
 }
 
 func TestSumsList(t *testing.T) {
-	sums := []byte("abc123  roon-site-bridge-linux-arm64.tar.gz\nDEF456 *roon-site-bridge-linux-armv7.tar.gz\n")
-	if !sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "ABC123") || !sumsList(sums, "roon-site-bridge-linux-armv7.tar.gz", "def456") {
+	sums := []byte("abc123  roon-site-bridge-linux-arm64.tar.gz\nDEF456 *roon-site-bridge-linux-armv7.tar.gz\n7890ab  roon-site-bridge-darwin-arm64.tar.gz\n")
+	if !sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "ABC123") || !sumsList(sums, "roon-site-bridge-linux-armv7.tar.gz", "def456") || !sumsList(sums, "roon-site-bridge-darwin-arm64.tar.gz", "7890AB") {
 		t.Fatal("expected matches")
 	}
 	if sumsList(sums, "roon-site-bridge-linux-arm64.tar.gz", "def456") || sumsList(sums, "roon-site-bridge-linux-amd64.tar.gz", "abc123") {
 		t.Fatal("unexpected match")
+	}
+}
+
+func TestUpdateOfferMatchesLocal(t *testing.T) {
+	// Legacy Linux hub omits OS field -> must match linux/arm64, NOT darwin/arm64.
+	legacy := &updateOffer{Version: "0.9.4", Arch: "arm64"}
+	if !legacy.matchesLocal("linux", "arm64") {
+		t.Fatal("legacy offer should match linux/arm64")
+	}
+	if legacy.matchesLocal("darwin", "arm64") {
+		t.Fatal("legacy linux offer must not match darwin/arm64")
+	}
+	mac := &updateOffer{Version: "0.9.5", OS: "darwin", Arch: "arm64"}
+	if !mac.matchesLocal("darwin", "arm64") || mac.matchesLocal("linux", "arm64") || mac.matchesLocal("darwin", "amd64") {
+		t.Fatal("darwin/arm64 offer matching wrong")
+	}
+}
+
+func TestAgentInstallTemplateRenders(t *testing.T) {
+	var b bytes.Buffer
+	err := installTmpl.Execute(&b, map[string]string{
+		"Site": "Office", "SitePath": "Office", "Hub": "http://10.1.0.20:8080", "Token": "deadbeef",
+		"AgentIP": "10.2.0.14", "OS": "darwin", "Arch": "arm64", "Unit": serviceUnit, "Plist": launchdPlist,
+		"Version": version, "ReleaseBase": releaseBase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{"Darwin", "launchctl bootstrap", "com.roon-site-bridge.plist", "shasum -a 256", "systemctl"} {
+		if !bytes.Contains([]byte(s), []byte(want)) {
+			t.Fatalf("rendered agent installer missing %q", want)
+		}
+	}
+	cmd := exec.Command("sh", "-n")
+	cmd.Stdin = strings.NewReader(s)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("rendered agent installer failed sh -n: %v\n%s", err, out)
 	}
 }
 
